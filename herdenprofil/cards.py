@@ -59,6 +59,8 @@ _ACCENT = (123, 158, 224)   # #7b9ee0 – Stahlblau
 _ACCENT_DIM = (86, 112, 166)  # dezentere Variante für Rahmen/Trennlinien-Akzente
 _CP = (236, 194, 76)
 _WHITE = (244, 245, 251)
+# Dezente Füllung für den Haupttitel-Chip (hebt ihn ohne farbige Umrandung hervor).
+_MAIN_TITLE_FILL = (30, 38, 56)
 
 # Stat-Titel-Icons (Kategorie) – shugos eigene Grafiken.
 _SHUGO_TITLE_IMG = {
@@ -293,13 +295,12 @@ def _draw_header(draw, img, char, icons, y0: int, h: int) -> int:
     _badge(draw, px + _PORTRAIT_W // 2, py + _PORTRAIT_H - 12,
            f"LV {char.level}" if char.level else "LV ?")
 
+    # Identitätsblock vertikal zum Portrait zentriert (der redundante Titel über
+    # dem Namen entfällt – der Titel steht in der TITEL-Zeile darunter).
     ix = px + _PORTRAIT_W + 22
-    cy = top
-    if char.title:
-        draw.text((ix, cy), f"« {char.title} »", font=_font(15), fill=_ACCENT)
-        cy += 24
+    cy = top + 26
     draw.text((ix, cy), char.name or "Unbekannt", font=_font(34, bold=True), fill=_WHITE)
-    cy += 45
+    cy += 46
     meta = " · ".join(x for x in [
         char.char_class, char.faction, char.server,
         char.region.upper() if char.region else "",
@@ -328,15 +329,21 @@ def _draw_titles(draw, img, char, icons, y0: int, h: int) -> int:
     cy = y0 + h // 2
     draw.text((_PAD, cy), "TITEL", font=_font(11, bold=True), fill=_ACCENT, anchor="lm")
     x = _PAD + 64
+    # Haupttitel (angezeigt): Text in Seltenheitsfarbe, neutrale Umrandung, aber
+    # mit dezenter Füllung + Stern, damit er klar hervorsticht.
+    displayed = next((t for t in char.titles if t.displayed), None)
     if char.title:
-        x = _chip(draw, img, icons, x, cy, char.title,
-                  outline=_ACCENT, text_fill=_WHITE, star=True)
+        grade = displayed.grade if displayed else ""
+        x = _chip(draw, img, icons, x, cy, char.title, outline=_LINE,
+                  text_fill=_grade_rgb(grade), fill=_MAIN_TITLE_FILL, star=True)
+    # Stat-Titel: Text in Seltenheitsfarbe, neutrale Umrandung, Kategorie-Icon.
     for t in [t for t in char.titles if not t.displayed][:3]:
         if x > _W - 200:
             break
         cat = (t.category or "etc").lower()
-        x = _chip(draw, img, icons, x, cy, t.name, outline=_LINE, text_fill=_INK_DIM,
-                  icon_url=_title_img_url(cat), dot=_TITLE_CAT.get(cat, _TITLE_CAT["etc"]))
+        x = _chip(draw, img, icons, x, cy, t.name, outline=_LINE,
+                  text_fill=_grade_rgb(t.grade), icon_url=_title_img_url(cat),
+                  dot=_TITLE_CAT.get(cat, _TITLE_CAT["etc"]))
     bottom = y0 + h
     _hline(draw, bottom)
     return bottom
@@ -461,14 +468,14 @@ def _badge(draw, cx: int, cy: int, text: str) -> None:
 
 
 def _chip(draw, img, icons, x: int, cy: int, text: str, *, outline, text_fill,
-          dot=None, icon_url=None, star: bool = False) -> int:
+          fill=None, dot=None, icon_url=None, star: bool = False) -> int:
     f = _font(12)
     tw = int(draw.textlength(text, font=f))
     pad = 11
     lead = 20 if (dot or star or icon_url) else 0
     w = tw + lead
     draw.rounded_rectangle([x, cy - 13, x + w + 2 * pad, cy + 13], radius=13,
-                           outline=outline, width=1)
+                           fill=fill, outline=outline, width=1)
     tx = x + pad
     if star:
         draw.text((tx, cy), "★", font=f, fill=_CP, anchor="lm")
