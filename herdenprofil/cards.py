@@ -1,22 +1,17 @@
 """
-cards.py – Pillow-Rendering der Charakterkarte (Kupo-/Shugo-Style)
+cards.py – Pillow-Rendering der Charakterkarte (Shugo-Style)
 
-Erzeugt aus einem GameCharacter ein PNG, das dem freigegebenen Mockup folgt:
-Header (Portrait, Name, Titel, Meta, Combat Power), Titel-Zeile, Ausrüstung in
-drei Spalten (Waffen/Rüstung/Schmuck) mit Rarität-Farbkodierung, Arcana-Zeile,
-Pet & Flügel, Footer mit Rarität-Legende.
+Erzeugt aus einem GameCharacter ein PNG: Header (Portrait, Name, Titel, Meta,
+Combat Power, Gear Score), Titel-Zeile (angezeigter + Stat-Titel), Ausrüstung in
+drei Spalten mit Item-Icons und Rarität-Farbkodierung, Arcana mit Icons, Pet &
+Flügel mit Icons, Footer mit Rarität-Legende.
 
-Design-Entscheidungen:
-  • Pillow wird LAZY importiert, damit `/profil` auch ohne installiertes Pillow
-    funktioniert (die Serverprofil-Features brauchen kein Rendering).
-  • Fonts werden in `assets/fonts/` gesucht (vom Nutzer lieferbar), sonst aus
-    gängigen System-Pfaden (DejaVu), sonst Pillows Default-Font.
-  • Das eigentliche Zeichnen ist synchron und läuft in einem Executor; nur der
-    Portrait-Download ist async (über den geteilten HttpClient).
-
-Erst nach `pip install Pillow` (Red installiert es via info.json requirements)
-ist die Karte verfügbar; sonst liefert `render_card` None und der Aufrufer
-nutzt das Embed-Fallback.
+Design:
+  • Pillow wird LAZY importiert; ohne Pillow liefert `render_card` None und der
+    Aufrufer nutzt das Embed-Fallback.
+  • Alle Bilder (Portrait + Icons) kommen aus dem ImageCache (einmal geladen,
+    danach von Platte/Speicher). Das Zeichnen läuft synchron im Executor.
+  • Fonts: `assets/fonts/` hat Vorrang, sonst DejaVu (System), sonst Default.
 """
 
 from __future__ import annotations
@@ -34,7 +29,6 @@ log = logging.getLogger("red.dark-cogs.herdenprofil.cards")
 
 _ASSETS_FONTS = os.path.join(os.path.dirname(__file__), "assets", "fonts")
 
-# Font-Kandidaten (regular, bold). assets/fonts/ hat Vorrang.
 _FONT_REGULAR_CANDIDATES = [
     os.path.join(_ASSETS_FONTS, "Regular.ttf"),
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -50,7 +44,7 @@ _FONT_BOLD_CANDIDATES = [
     "C:\\Windows\\Fonts\\segoeuib.ttf",
 ]
 
-# ── Palette (identisch zum Mockup) ───────────────────────────────────────────
+# ── Palette ──────────────────────────────────────────────────────────────────
 _BG_TOP = (17, 21, 31)
 _BG_BOTTOM = (12, 15, 23)
 _PANEL = (22, 27, 40)
@@ -62,15 +56,34 @@ _FACTION = (154, 124, 224)
 _CP = (236, 194, 76)
 _WHITE = (244, 245, 251)
 
+# Stat-Titel-Icons (Kategorie) – shugos eigene Grafiken.
+_SHUGO_TITLE_IMG = {
+    "attack": "https://shugo.gg/assets/images/titles/title-attack.webp",
+    "defense": "https://shugo.gg/assets/images/titles/title-defense.webp",
+    "etc": "https://shugo.gg/assets/images/titles/title-utility.webp",
+}
+# Fallback-Farbpunkt, falls ein Icon nicht geladen werden kann.
+_TITLE_CAT = {
+    "attack": (216, 107, 107),
+    "defense": (107, 159, 216),
+    "etc": (154, 164, 178),
+}
+
+
+def _title_img_url(category: str) -> str:
+    return _SHUGO_TITLE_IMG.get((category or "etc").lower(), _SHUGO_TITLE_IMG["etc"])
+
 # ── Layout ───────────────────────────────────────────────────────────────────
 _W = 900
 _PAD = 28
 _PORTRAIT_W, _PORTRAIT_H = 118, 142
+_ROW_H = 27
+_GEAR_ICON = 22
+_ARC_ICON = 34
+_COMP_ICON = 34
 
-# Slot-Gruppierung für die drei Spalten (nach slotPosName der Aion-API).
 _GROUP_WEAPON = {"mainhand", "subhand"}
 _GROUP_ARMOR = {"helmet", "torso", "pants", "shoulder", "gloves", "boots", "cape", "belt"}
-# alles andere (necklace, earring, ring, bracelet, rune, amulet) → Schmuck
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -84,32 +97,40 @@ def pillow_available() -> bool:
         return False
 
 
-async def render_card(char: GameCharacter, http) -> Optional[io.BytesIO]:
-    """Rendert die Karte als PNG-BytesIO, oder None wenn Pillow fehlt/Fehler."""
+async def render_card(char: GameCharacter, images) -> Optional[io.BytesIO]:
+    """Rendert die Karte als PNG-BytesIO, oder None wenn Pillow fehlt/Fehler.
+
+    `images` ist ein ImageCache; alle Portraits/Icons werden darüber geladen."""
     if not pillow_available():
         return None
 
-    portrait_bytes: Optional[bytes] = None
+    urls: List[str] = []
     if char.portrait_url:
+        urls.append(char.portrait_url)
+    for it in list(char.equipment) + list(char.arcana):
+        if it.icon:
+            urls.append(it.icon)
+    for t in char.titles:
+        if not t.displayed:
+            urls.append(_title_img_url(t.category))
+    if char.pet and char.pet.icon:
+        urls.append(char.pet.icon)
+    if char.wings and char.wings.icon:
+        urls.append(char.wings.icon)
+
+    icon_bytes: Dict[str, bytes] = {}
+    if images is not None:
         try:
-            portrait_bytes = await _download(http, char.portrait_url)
-        except Exception as exc:  # noqa: BLE001
-            log.debug("Portrait-Download fehlgeschlagen: %s", exc)
+            icon_bytes = await images.fetch_many(urls)
+        except Exception:  # noqa: BLE001
+            log.debug("Icon-Vorladen fehlgeschlagen", exc_info=True)
 
     loop = asyncio.get_event_loop()
     try:
-        return await loop.run_in_executor(None, _draw, char, portrait_bytes)
+        return await loop.run_in_executor(None, _draw, char, icon_bytes)
     except Exception:  # noqa: BLE001
         log.exception("Karten-Rendering fehlgeschlagen")
         return None
-
-
-async def _download(http, url: str) -> Optional[bytes]:
-    session = await http._ensure_session()  # bewusst den geteilten Client nutzen
-    async with session.get(url) as resp:
-        if resp.status == 200:
-            return await resp.read()
-    return None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -152,7 +173,7 @@ def _font(size: int, bold: bool = False):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Zeichnen
+# Farb-/Zahlen-Helfer
 # ─────────────────────────────────────────────────────────────────────────────
 def _grade_rgb(grade: str) -> Tuple[int, int, int]:
     return _hex_rgb(C.grade_color(grade))
@@ -180,40 +201,38 @@ def _group_equipment(char: GameCharacter) -> Tuple[List[EquipItem], List[EquipIt
     return weapons, armor, jewelry
 
 
-def _draw(char: GameCharacter, portrait_bytes: Optional[bytes]) -> io.BytesIO:
+# ─────────────────────────────────────────────────────────────────────────────
+# Haupt-Zeichnung
+# ─────────────────────────────────────────────────────────────────────────────
+def _draw(char: GameCharacter, icons: Dict[str, bytes]) -> io.BytesIO:
     from PIL import Image, ImageDraw
 
     weapons, armor, jewelry = _group_equipment(char)
-    rows = max(len(weapons) + 2, len(armor) + 1, len(jewelry) + 1, 1)
+    rows = max(len(weapons), len(armor), len(jewelry), 1)
 
-    # Höhe dynamisch bestimmen.
     header_h = 24 + _PORTRAIT_H + 24
-    titles_h = 52
-    gear_h = 44 + rows * 24 + 16
-    arcana_h = 70 if char.arcana else 0
-    comp_h = 60 if (char.pet or char.wings) else 0
+    titles_h = 54
+    gear_h = 16 + 22 + rows * _ROW_H + 14
+    arcana_h = 16 + 20 + _ARC_ICON + 14 if char.arcana else 0
+    comp_h = 66 if (char.pet or char.wings) else 0
     footer_h = 40
     height = header_h + titles_h + gear_h + arcana_h + comp_h + footer_h
 
     img = Image.new("RGB", (_W, height), _BG_BOTTOM)
     draw = ImageDraw.Draw(img)
-
-    # Vertikaler Hintergrund-Verlauf.
-    for y in range(height):
-        t = y / max(height - 1, 1)
-        draw.line(
-            [(0, y), (_W, y)],
-            fill=tuple(int(_BG_TOP[i] + (_BG_BOTTOM[i] - _BG_TOP[i]) * t) for i in range(3)),
-        )
+    for yy in range(height):
+        t = yy / max(height - 1, 1)
+        draw.line([(0, yy), (_W, yy)],
+                  fill=tuple(int(_BG_TOP[i] + (_BG_BOTTOM[i] - _BG_TOP[i]) * t) for i in range(3)))
 
     y = 0
-    y = _draw_header(draw, img, char, portrait_bytes, y, header_h)
-    y = _draw_titles(draw, char, y, titles_h)
-    y = _draw_gear(draw, char, weapons, armor, jewelry, y, gear_h)
+    y = _draw_header(draw, img, char, icons, y, header_h)
+    y = _draw_titles(draw, img, char, icons, y, titles_h)
+    y = _draw_gear(draw, img, char, icons, weapons, armor, jewelry, y, gear_h)
     if arcana_h:
-        y = _draw_arcana(draw, char, y, arcana_h)
+        y = _draw_arcana(draw, img, char, icons, y, arcana_h)
     if comp_h:
-        y = _draw_companions(draw, char, y, comp_h)
+        y = _draw_companions(draw, img, char, icons, y, comp_h)
     _draw_footer(draw, y, footer_h)
 
     buf = io.BytesIO()
@@ -226,35 +245,57 @@ def _hline(draw, y: int) -> None:
     draw.line([(_PAD, y), (_W - _PAD, y)], fill=_LINE, width=1)
 
 
-def _draw_header(draw, img, char: GameCharacter, portrait_bytes, y0: int, h: int) -> int:
-    from PIL import Image, ImageDraw
+# ── Icons ─────────────────────────────────────────────────────────────────────
+def _paste_icon(img, icons: Dict[str, bytes], url: str, x: int, y: int, size: int) -> bool:
+    data = icons.get(url) if url else None
+    if not data:
+        return False
+    try:
+        from PIL import Image
+        ic = Image.open(io.BytesIO(data)).convert("RGBA").resize((size, size), Image.LANCZOS)
+        img.paste(ic, (int(x), int(y)), ic)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _icon_slot(draw, img, icons, url, x, y, size, grade_rgb) -> None:
+    """Zeichnet ein gerahmtes Icon (oder einen Platzhalter-Rahmen)."""
+    draw.rounded_rectangle([x, y, x + size, y + size], radius=5, fill=_PANEL)
+    if not _paste_icon(img, icons, url, x + 1, y + 1, size - 2):
+        draw.ellipse([x + size // 2 - 3, y + size // 2 - 3, x + size // 2 + 3, y + size // 2 + 3],
+                     fill=grade_rgb)
+    draw.rounded_rectangle([x, y, x + size, y + size], radius=5, outline=grade_rgb, width=1)
+
+
+# ── Header ────────────────────────────────────────────────────────────────────
+def _draw_header(draw, img, char, icons, y0: int, h: int) -> int:
+    from PIL import Image
 
     top = y0 + 24
-    # Portrait
     px, py = _PAD, top
-    if portrait_bytes:
+    pasted = False
+    if char.portrait_url and char.portrait_url in icons:
         try:
-            p = Image.open(io.BytesIO(portrait_bytes)).convert("RGB")
-            p = _fit(p, _PORTRAIT_W, _PORTRAIT_H)
-            img.paste(p, (px, py))
-        except Exception:
-            _portrait_placeholder(draw, px, py)
-    else:
+            p = Image.open(io.BytesIO(icons[char.portrait_url])).convert("RGB")
+            img.paste(_fit(p, _PORTRAIT_W, _PORTRAIT_H), (px, py))
+            pasted = True
+        except Exception:  # noqa: BLE001
+            pasted = False
+    if not pasted:
         _portrait_placeholder(draw, px, py)
     draw.rounded_rectangle([px, py, px + _PORTRAIT_W, py + _PORTRAIT_H],
-                           radius=10, outline=(154, 124, 224), width=1)
-    # Level-Badge
-    lv = f"LV {char.level}" if char.level else "LV ?"
-    _badge(draw, px + _PORTRAIT_W // 2, py + _PORTRAIT_H - 12, lv)
+                           radius=10, outline=_FACTION, width=1)
+    _badge(draw, px + _PORTRAIT_W // 2, py + _PORTRAIT_H - 12,
+           f"LV {char.level}" if char.level else "LV ?")
 
-    # Identität
     ix = px + _PORTRAIT_W + 22
     cy = top
     if char.title:
         draw.text((ix, cy), f"« {char.title} »", font=_font(15), fill=_FACTION)
         cy += 24
     draw.text((ix, cy), char.name or "Unbekannt", font=_font(34, bold=True), fill=_WHITE)
-    cy += 44
+    cy += 45
     meta = " · ".join(x for x in [
         char.char_class, char.faction, char.server,
         char.region.upper() if char.region else "",
@@ -264,116 +305,126 @@ def _draw_header(draw, img, char: GameCharacter, portrait_bytes, y0: int, h: int
     if char.guild:
         draw.text((ix, cy), f"Legion  {char.guild}", font=_font(13), fill=_INK_FAINT)
 
-    # Combat Power (rechts)
     rx = _W - _PAD
     draw.text((rx, top), "COMBAT POWER", font=_font(11), fill=_INK_FAINT, anchor="ra")
     draw.text((rx, top + 16), _de_num(char.combat_power), font=_font(40, bold=True),
               fill=_CP, anchor="ra")
     if char.item_level:
-        draw.text((rx, top + 70), f"Gear Score  {_de_num(char.item_level)}",
-                  font=_font(13), fill=_INK_DIM, anchor="ra")
+        draw.text((rx, top + 72), "GEAR SCORE", font=_font(10), fill=_INK_FAINT, anchor="ra")
+        draw.text((rx, top + 86), _de_num(char.item_level), font=_font(17, bold=True),
+                  fill=_INK, anchor="ra")
 
     bottom = y0 + h
     _hline(draw, bottom)
     return bottom
 
 
-def _draw_titles(draw, char: GameCharacter, y0: int, h: int) -> int:
+# ── Titel ─────────────────────────────────────────────────────────────────────
+def _draw_titles(draw, img, char, icons, y0: int, h: int) -> int:
     cy = y0 + h // 2
     draw.text((_PAD, cy), "TITEL", font=_font(11, bold=True), fill=_FACTION, anchor="lm")
-    x = _PAD + 70
-    # Angezeigter Titel.
+    x = _PAD + 64
     if char.title:
-        x = _chip(draw, x, cy, f"★ {char.title}", fill=_FACTION, text_fill=_WHITE)
-    else:
-        x = _chip(draw, x, cy, "kein Titel", fill=_LINE, text_fill=_INK_FAINT)
-    # Ausgerüstete Stat-Titel (je Attack/Defense/Etc), mit „＋"-Marker.
-    stat_titles = [t for t in char.titles if not t.displayed]
-    for t in stat_titles[:3]:
-        if x > _W - 220:
+        x = _chip(draw, img, icons, x, cy, char.title,
+                  outline=_FACTION, text_fill=_WHITE, star=True)
+    for t in [t for t in char.titles if not t.displayed][:3]:
+        if x > _W - 200:
             break
-        x = _chip(draw, x, cy, f"＋ {t.name}", fill=_LINE, text_fill=_INK_DIM)
+        cat = (t.category or "etc").lower()
+        x = _chip(draw, img, icons, x, cy, t.name, outline=_LINE, text_fill=_INK_DIM,
+                  icon_url=_title_img_url(cat), dot=_TITLE_CAT.get(cat, _TITLE_CAT["etc"]))
     bottom = y0 + h
     _hline(draw, bottom)
     return bottom
 
 
-def _draw_gear(draw, char, weapons, armor, jewelry, y0: int, h: int) -> int:
+# ── Ausrüstung ────────────────────────────────────────────────────────────────
+def _draw_gear(draw, img, char, icons, weapons, armor, jewelry, y0: int, h: int) -> int:
     col_w = (_W - 2 * _PAD) // 3
-    cols = [
-        ("WAFFEN", weapons),
-        ("RÜSTUNG", armor),
-        ("SCHMUCK", jewelry),
-    ]
-    top = y0 + 14
+    cols = [("WAFFEN", weapons), ("RÜSTUNG", armor), ("SCHMUCK", jewelry)]
+    top = y0 + 16
     for i, (label, items) in enumerate(cols):
         cx = _PAD + i * col_w
         draw.text((cx, top), label, font=_font(11, bold=True), fill=_FACTION)
         ry = top + 24
         for it in items:
-            _gear_row(draw, cx, ry, col_w - 16, it)
-            ry += 24
-        # Spaltentrenner
+            _gear_row(draw, img, icons, cx, ry, col_w - 18, it)
+            ry += _ROW_H
         if i < 2:
-            lx = _PAD + (i + 1) * col_w - 8
+            lx = _PAD + (i + 1) * col_w - 9
             draw.line([(lx, top - 4), (lx, y0 + h - 12)], fill=_LINE, width=1)
     bottom = y0 + h
     _hline(draw, bottom)
     return bottom
 
 
-def _gear_row(draw, x: int, y: int, w: int, it: EquipItem) -> None:
+def _gear_row(draw, img, icons, x: int, y: int, w: int, it: EquipItem) -> None:
     rgb = _grade_rgb(it.grade)
-    enh = f"+{it.enchant}" if it.enchant else ""
-    ex = f" ✦{it.exceed}" if it.exceed else ""
-    # Enchant rechtsbündig, Name links (eingefärbt nach Rarität).
+    mid = y + _ROW_H // 2
+    _icon_slot(draw, img, icons, it.icon, x, y + (_ROW_H - _GEAR_ICON) // 2, _GEAR_ICON, rgb)
+    tx = x + _GEAR_ICON + 8
     right = x + w
+    enh = f"+{it.enchant}" if it.enchant else ""
+    enh_w = 0
     if enh:
-        draw.text((right, y), enh + ex, font=_font(13, bold=True), fill=rgb, anchor="ra")
-    name = _truncate(draw, it.name, _font(13), w - 56)
-    draw.text((x, y), name, font=_font(13), fill=rgb)
+        draw.text((right, mid), enh, font=_font(13, bold=True), fill=rgb, anchor="rm")
+        enh_w = int(draw.textlength(enh, font=_font(13, bold=True))) + 10
+    name = _truncate(draw, it.name, _font(13), right - tx - enh_w)
+    draw.text((tx, mid), name, font=_font(13), fill=rgb, anchor="lm")
 
 
-def _draw_arcana(draw, char: GameCharacter, y0: int, h: int) -> int:
-    top = y0 + 14
+# ── Arcana ────────────────────────────────────────────────────────────────────
+def _draw_arcana(draw, img, char, icons, y0: int, h: int) -> int:
+    top = y0 + 16
     draw.text((_PAD, top), "ARCANA", font=_font(11, bold=True), fill=_FACTION)
-    x = _PAD
-    gy = top + 22
-    for it in char.arcana:
+    gy = top + 20
+    cell_w = (_W - 2 * _PAD) // max(len(char.arcana), 1)
+    for i, it in enumerate(char.arcana):
+        cx = _PAD + i * cell_w
         rgb = _grade_rgb(it.grade)
-        label = f"+{it.enchant}" if it.enchant else "✦"
-        # kleines Gem-Kästchen
-        draw.rounded_rectangle([x, gy, x + 26, gy + 34], radius=5, outline=rgb, width=1)
-        draw.text((x + 13, gy + 17), label, font=_font(11, bold=True), fill=rgb, anchor="mm")
-        name = _truncate(draw, it.name, _font(12), 150)
-        draw.text((x + 34, gy + 17), name, font=_font(12), fill=_INK, anchor="lm")
-        x += 34 + draw.textlength(name, font=_font(12)) + 24
-        if x > _W - 180:
-            break
+        _icon_slot(draw, img, icons, it.icon, cx, gy, _ARC_ICON, rgb)
+        tx = cx + _ARC_ICON + 8
+        name = _truncate(draw, it.name, _font(12), cell_w - _ARC_ICON - 16)
+        # Name oben, Verzauberungsstufe darunter (nicht auf dem Icon).
+        draw.text((tx, gy + _ARC_ICON // 2 - 7), name, font=_font(12), fill=_INK, anchor="lm")
+        if it.enchant:
+            draw.text((tx, gy + _ARC_ICON // 2 + 9), f"+{it.enchant}",
+                      font=_font(11, bold=True), fill=rgb, anchor="lm")
     bottom = y0 + h
     _hline(draw, bottom)
     return bottom
 
 
-def _draw_companions(draw, char: GameCharacter, y0: int, h: int) -> int:
-    cy = y0 + h // 2
+# ── Pet & Flügel ──────────────────────────────────────────────────────────────
+def _draw_companions(draw, img, char, icons, y0: int, h: int) -> int:
+    mid = y0 + h // 2
     half = _W // 2
+
+    def block(x, label, name, icon_url, rgb, level=0, enchant=0):
+        _icon_slot(draw, img, icons, icon_url, x, mid - _COMP_ICON // 2, _COMP_ICON, rgb)
+        tx = x + _COMP_ICON + 12
+        # Label + Name als enger Block, vertikal auf die Icon-Mitte zentriert.
+        draw.text((tx, mid - 12), label, font=_font(10, bold=True), fill=_INK_FAINT, anchor="lm")
+        detail = name
+        if level:
+            detail += f"  ·  Lv {level}"
+        if enchant:
+            detail += f"  +{enchant}"
+        draw.text((tx, mid + 9), detail, font=_font(15), fill=_INK, anchor="lm")
+
     if char.pet:
-        draw.text((_PAD, cy - 10), "PET", font=_font(10, bold=True), fill=_INK_FAINT)
-        draw.text((_PAD, cy + 4), char.pet.name
-                  + (f"  ·  Lv {char.pet.level}" if char.pet.level else ""),
-                  font=_font(14), fill=_INK, anchor="lm")
+        block(_PAD, "PET", char.pet.name or "—", char.pet.icon, _FACTION,
+              level=char.pet.level)
     if char.wings:
-        draw.text((half, cy - 10), "FLÜGEL", font=_font(10, bold=True), fill=_INK_FAINT)
-        wtxt = char.wings.name + (f"  +{char.wings.enchant}" if char.wings.enchant else "")
-        rgb = _grade_rgb(char.wings.grade)
-        draw.text((half, cy + 4), wtxt, font=_font(14), fill=rgb, anchor="lm")
-        draw.line([(half - 14, y0 + 8), (half - 14, y0 + h - 8)], fill=_LINE, width=1)
+        draw.line([(half - 16, y0 + 10), (half - 16, y0 + h - 10)], fill=_LINE, width=1)
+        block(half, "FLÜGEL", char.wings.name or "—", char.wings.icon,
+              _grade_rgb(char.wings.grade), enchant=char.wings.enchant)
     bottom = y0 + h
     _hline(draw, bottom)
     return bottom
 
 
+# ── Footer ────────────────────────────────────────────────────────────────────
 def _draw_footer(draw, y0: int, h: int) -> None:
     cy = y0 + h // 2
     legend = [("Unique", "#e8a24a"), ("Legend", "#bd7ced"),
@@ -382,40 +433,49 @@ def _draw_footer(draw, y0: int, h: int) -> None:
     for name, hexc in legend:
         draw.rounded_rectangle([x, cy - 4, x + 9, cy + 5], radius=2, fill=_hex_rgb(hexc))
         draw.text((x + 14, cy), name, font=_font(11), fill=_INK_FAINT, anchor="lm")
-        x += 14 + draw.textlength(name, font=_font(11)) + 18
+        x += 14 + int(draw.textlength(name, font=_font(11))) + 18
     draw.text((_W - _PAD, cy), "Herdenprofil", font=_font(11, bold=True),
               fill=_FACTION, anchor="rm")
 
 
-# ── kleine Zeichen-Helfer ─────────────────────────────────────────────────────
+# ── kleine Helfer ─────────────────────────────────────────────────────────────
 def _badge(draw, cx: int, cy: int, text: str) -> None:
     f = _font(11, bold=True)
     w = draw.textlength(text, font=f)
     draw.rounded_rectangle([cx - w // 2 - 10, cy - 10, cx + w // 2 + 10, cy + 10],
-                           radius=10, fill=(9, 11, 18), outline=(154, 124, 224), width=1)
+                           radius=10, fill=(9, 11, 18), outline=_FACTION, width=1)
     draw.text((cx, cy), text, font=f, fill=(243, 238, 252), anchor="mm")
 
 
-def _chip(draw, x: int, cy: int, text: str, *, fill, text_fill, dashed: bool = False) -> int:
+def _chip(draw, img, icons, x: int, cy: int, text: str, *, outline, text_fill,
+          dot=None, icon_url=None, star: bool = False) -> int:
     f = _font(12)
-    w = draw.textlength(text, font=f)
+    tw = int(draw.textlength(text, font=f))
     pad = 11
-    outline = fill if not dashed else _INK_FAINT
+    lead = 20 if (dot or star or icon_url) else 0
+    w = tw + lead
     draw.rounded_rectangle([x, cy - 13, x + w + 2 * pad, cy + 13], radius=13,
                            outline=outline, width=1)
-    draw.text((x + pad, cy), text, font=f, fill=text_fill, anchor="lm")
+    tx = x + pad
+    if star:
+        draw.text((tx, cy), "★", font=f, fill=_CP, anchor="lm")
+        tx += lead
+    elif icon_url and _paste_icon(img, icons, icon_url, tx, cy - 9, 18):
+        tx += lead
+    elif dot:
+        draw.ellipse([tx + 5, cy - 4, tx + 13, cy + 4], fill=dot)
+        tx += lead
+    draw.text((tx, cy), text, font=f, fill=text_fill, anchor="lm")
     return int(x + w + 2 * pad + 8)
 
 
 def _portrait_placeholder(draw, x: int, y: int) -> None:
-    draw.rounded_rectangle([x, y, x + _PORTRAIT_W, y + _PORTRAIT_H], radius=10,
-                           fill=_PANEL)
-    draw.text((x + _PORTRAIT_W // 2, y + _PORTRAIT_H // 2), "◆",
-              font=_font(40), fill=_FACTION, anchor="mm")
+    draw.rounded_rectangle([x, y, x + _PORTRAIT_W, y + _PORTRAIT_H], radius=10, fill=_PANEL)
+    draw.text((x + _PORTRAIT_W // 2, y + _PORTRAIT_H // 2), "?",
+              font=_font(40, bold=True), fill=_FACTION, anchor="mm")
 
 
 def _fit(img, w: int, h: int):
-    """Skaliert/beschneidet mittig auf exakt (w, h)."""
     from PIL import Image
     src_w, src_h = img.size
     scale = max(w / src_w, h / src_h)
@@ -426,6 +486,8 @@ def _fit(img, w: int, h: int):
 
 
 def _truncate(draw, text: str, font, max_w: float) -> str:
+    if max_w <= 0:
+        return ""
     if draw.textlength(text, font=font) <= max_w:
         return text
     ell = "…"

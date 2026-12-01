@@ -33,11 +33,13 @@ import discord
 from discord import app_commands
 from redbot.core import Config, commands
 from redbot.core.bot import Red
+from redbot.core.data_manager import cog_data_path
 
 from . import constants as C
 from . import embeds as E
 from . import cards
 from .http import HttpClient, RateLimitError
+from .images import ImageCache
 from .providers import build_providers, provider_choices
 from .providers.base import BaseProvider, CharacterRef, GameCharacter
 from .scheduler import RefreshScheduler
@@ -58,6 +60,7 @@ class Herdenprofil(commands.Cog):
         self.config = Config.get_conf(self, identifier=C.CONFIG_ID, force_registration=True)
         self.store = Store(self.config)
         self.http = HttpClient()
+        self.image_cache = ImageCache(self.http, cog_data_path(self) / "imgcache")
         # Default-Provider (für den Scheduler); Befehle nutzen guild-spezifische
         # Instanzen über _get_provider (gecacht, damit Server-Listen erhalten bleiben).
         self.providers: Dict[str, BaseProvider] = build_providers(self.http)
@@ -147,7 +150,7 @@ class Herdenprofil(commands.Cog):
         return await self._fetch_and_store(provider, ref, locale=locale)
 
     async def _send_card(self, ctx: commands.Context, char: GameCharacter) -> None:
-        buf = await cards.render_card(char, self.http)
+        buf = await cards.render_card(char, self.image_cache)
         if buf is not None:
             file = discord.File(buf, filename=f"{(char.name or 'char')}.png")
             await ctx.send(file=file)

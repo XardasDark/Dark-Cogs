@@ -185,6 +185,20 @@ class HttpClient:
                         return await resp.text()
             await asyncio.sleep(sleep_for)
 
+    async def get_bytes(self, url: str) -> Optional[bytes]:
+        """GET → rohe Bytes (z. B. Icons/Portraits). Gedrosselt pro Host.
+
+        Gibt None bei 4xx zurück. Für Bilder genügt ein einfacher Versuch ohne
+        aufwändiges Backoff – fehlende Icons sind unkritisch."""
+        session = await self._ensure_session()
+        host = urlsplit(url).netloc
+        async with self._lock_for(host):
+            await self._throttle(host)
+            async with session.get(url) as resp:
+                if resp.status == 200:
+                    return await resp.read()
+        return None
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helfer
