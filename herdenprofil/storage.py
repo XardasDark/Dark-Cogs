@@ -46,6 +46,9 @@ class Store:
             enabled_providers=["aion2"],
             aion_region="eu",
             aion_locale="de-DE",
+            # Auto-Leaderboards: {provider_key: {channel_id, interval_minutes,
+            #                     sort, message_id, last_posted}}
+            leaderboards={},
         )
         self.config.register_member(
             birthday=None,
@@ -137,7 +140,15 @@ class Store:
         await self.config.custom(C.CHAR_GROUP, ref.key()).clear()
 
     async def all_snapshots(self) -> Dict[str, Dict[str, Any]]:
-        return await self.config.custom(C.CHAR_GROUP).all()
+        """Gibt {ref_key: snapshot-dict} zurück. Bereits aus der Custom-Group-
+        Struktur ausgepackt ({key: {"data": {...}}} → {key: {...}})."""
+        raw = await self.config.custom(C.CHAR_GROUP).all()
+        out: Dict[str, Dict[str, Any]] = {}
+        for key, doc in (raw or {}).items():
+            data = doc.get("data") if isinstance(doc, dict) else None
+            if data:
+                out[key] = data
+        return out
 
     # ── Übersetzungs-Cache (ID → deutscher Name) ──────────────────────────────
     async def get_translation(self, key: str) -> Optional[str]:
@@ -160,3 +171,33 @@ class Store:
 
     async def enabled_providers(self, guild: discord.Guild) -> List[str]:
         return await self.config.guild(guild).enabled_providers()
+
+    # ── Auto-Leaderboards ─────────────────────────────────────────────────────
+    async def leaderboards(self, guild: discord.Guild) -> Dict[str, Any]:
+        return await self.config.guild(guild).leaderboards()
+
+    async def set_leaderboard(self, guild: discord.Guild, provider: str, *,
+                              channel_id: int, interval_minutes: int, sort: str) -> None:
+        async with self.config.guild(guild).leaderboards() as lbs:
+            prev = lbs.get(provider, {})
+            keep_msg = prev.get("message_id") if prev.get("channel_id") == channel_id else None
+            lbs[provider] = {
+                "channel_id": channel_id,
+                "interval_minutes": max(C.MIN_LEADERBOARD_MINUTES, int(interval_minutes)),
+                "sort": sort,
+                "message_id": keep_msg,
+                "last_posted": 0.0,   # 0 ⇒ beim nächsten Tick sofort posten
+            }
+
+    async def remove_leaderboard(self, guild: discord.Guild, provider: str) -> bool:
+        async with self.config.guild(guild).leaderboards() as lbs:
+            return lbs.pop(provider, None) is not None
+
+    async def touch_leaderboard(self, guild: discord.Guild, provider: str, *,
+                                message_id: Optional[int] = None) -> None:
+        import time
+        async with self.config.guild(guild).leaderboards() as lbs:
+            if provider in lbs:
+                lbs[provider]["last_posted"] = time.time()
+                if message_id is not None:
+                    lbs[provider]["message_id"] = message_id

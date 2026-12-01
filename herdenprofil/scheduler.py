@@ -36,17 +36,40 @@ class RefreshScheduler:
     def __init__(self, cog: "Herdenprofil") -> None:
         self.cog = cog
         self._task: asyncio.Task = None  # type: ignore[assignment]
+        self._lb_task: asyncio.Task = None  # type: ignore[assignment]
         self._stop = asyncio.Event()
 
     def start(self) -> None:
+        self._stop.clear()
         if self._task is None or self._task.done():
-            self._stop.clear()
             self._task = asyncio.create_task(self._run(), name="herdenprofil-refresh")
+        if self._lb_task is None or self._lb_task.done():
+            self._lb_task = asyncio.create_task(self._run_leaderboards(), name="herdenprofil-lb")
 
     def stop(self) -> None:
         self._stop.set()
-        if self._task is not None:
-            self._task.cancel()
+        for task in (self._task, self._lb_task):
+            if task is not None:
+                task.cancel()
+
+    async def _run_leaderboards(self) -> None:
+        await self.cog.bot.wait_until_red_ready()
+        log.info("Herdenprofil-Leaderboard-Loop gestartet (Tick alle %ss).",
+                 C.LEADERBOARD_TICK_SECONDS)
+        try:
+            while not self._stop.is_set():
+                try:
+                    await self.cog._post_due_leaderboards()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 – Loop darf nie sterben
+                    log.exception("Fehler im Leaderboard-Tick")
+                try:
+                    await asyncio.wait_for(self._stop.wait(), timeout=C.LEADERBOARD_TICK_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            pass
 
     async def _run(self) -> None:
         await self.cog.bot.wait_until_red_ready()

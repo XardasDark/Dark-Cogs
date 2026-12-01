@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Dict, List, Optional
 
 import discord
@@ -472,6 +473,77 @@ class Herdenprofil(commands.Cog):
         else:
             await ctx.send(embed=E.leaderboard(provider_name(key), top, sort_label, ctx.author.id))
 
+    # ── Auto-Leaderboard: periodisches Posten ─────────────────────────────────
+    async def _post_due_leaderboards(self) -> None:
+        """Vom Scheduler aufgerufen: postet/aktualisiert alle fälligen Boards."""
+        now = time.time()
+        all_guilds = await self.config.all_guilds()
+        for guild_id, gdata in all_guilds.items():
+            lbs = gdata.get("leaderboards") or {}
+            if not lbs:
+                continue
+            guild = self.bot.get_guild(guild_id)
+            if guild is None:
+                continue
+            for provider_key, cfg in list(lbs.items()):
+                interval = max(C.MIN_LEADERBOARD_MINUTES, int(cfg.get("interval_minutes", 60))) * 60
+                if (now - float(cfg.get("last_posted", 0.0))) < interval:
+                    continue
+                try:
+                    await self._post_leaderboard(guild, provider_key, cfg)
+                except Exception:  # noqa: BLE001
+                    log.exception("Auto-Leaderboard-Post fehlgeschlagen (%s/%s)", guild_id, provider_key)
+
+    async def _post_leaderboard(self, guild: discord.Guild, provider_key: str, cfg: dict) -> None:
+        """Rendert das Board und sendet/aktualisiert die Nachricht im Channel.
+        Aktualisiert last_posted/message_id danach immer, um Tight-Loops zu vermeiden."""
+        channel = guild.get_channel(int(cfg.get("channel_id", 0) or 0))
+        if channel is None:
+            await self.store.touch_leaderboard(guild, provider_key)
+            return
+
+        sort = cfg.get("sort", "cp")
+        sort_label = "Gear Score" if sort == "gs" else "Combat Power"
+        entries = await self._leaderboard_entries(guild, provider_key)
+        entries.sort(
+            key=(lambda e: e[0].item_level if sort == "gs" else e[0].combat_power), reverse=True)
+        top = entries[:15]
+        if not top:
+            await self.store.touch_leaderboard(guild, provider_key)
+            return
+
+        buf = await cards.render_leaderboard(
+            top, self.image_cache, game_name=provider_name(provider_key),
+            guild_name=guild.name, sort_label=sort_label, self_id=0)
+        if buf is None:
+            await self.store.touch_leaderboard(guild, provider_key)
+            return
+
+        message = None
+        msg_id = cfg.get("message_id")
+        if msg_id:
+            try:
+                message = await channel.fetch_message(int(msg_id))
+            except Exception:  # noqa: BLE001 – gelöscht/unerreichbar → neu posten
+                message = None
+        try:
+            file = discord.File(buf, filename="leaderboard.png")
+            if message is not None:
+                await message.edit(attachments=[file])
+                new_id = message.id
+            else:
+                sent = await channel.send(file=file)
+                new_id = sent.id
+        except discord.Forbidden:
+            log.warning("Keine Berechtigung für Auto-Leaderboard in #%s", getattr(channel, "name", "?"))
+            await self.store.touch_leaderboard(guild, provider_key)
+            return
+        except Exception:  # noqa: BLE001
+            log.exception("Leaderboard-Senden fehlgeschlagen")
+            await self.store.touch_leaderboard(guild, provider_key)
+            return
+        await self.store.touch_leaderboard(guild, provider_key, message_id=new_id)
+
     # ─────────────────────────────────────────────────────────────────────────
     # /herdenprofil (Admin)
     # ─────────────────────────────────────────────────────────────────────────
@@ -498,6 +570,15 @@ class Herdenprofil(commands.Cog):
         embed.add_field(name="Bildkarte (Pillow)",
                         value="✅ verfügbar" if cards.pillow_available() else "❌ fehlt (Fallback-Embed)",
                         inline=True)
+        lbs = s.get("leaderboards") or {}
+        if lbs:
+            lines = []
+            for pkey, cfg in lbs.items():
+                ch = ctx.guild.get_channel(int(cfg.get("channel_id", 0) or 0))
+                sort_label = "Gear Score" if cfg.get("sort") == "gs" else "Combat Power"
+                lines.append(f"**{provider_name(pkey)}** → {ch.mention if ch else '—'} "
+                             f"alle {cfg.get('interval_minutes')} min ({sort_label})")
+            embed.add_field(name="Auto-Leaderboards", value="\n".join(lines), inline=False)
         await ctx.send(embed=embed)
 
     @admin.command(name="intervall")
@@ -526,6 +607,65 @@ class Herdenprofil(commands.Cog):
         enabled = status.strip().lower() in ("an", "on", "true", "1", "ja")
         result = await self.store.set_provider_enabled(ctx.guild, key, enabled)
         await ctx.send(embed=E.ok(f"Aktive Spiele: {', '.join(result) or '—'}"))
+
+    @admin.command(name="autoboard")
+    @app_commands.describe(channel="Ziel-Channel für das automatische Leaderboard",
+                           spiel="Spiel (nur freigeschaltete)",
+                           intervall="Minuten zwischen Aktualisierungen (min. 5)",
+                           sortierung="Wonach ranken?")
+    @app_commands.autocomplete(spiel=_provider_autocomplete)
+    @app_commands.choices(sortierung=[
+        app_commands.Choice(name="Combat Power", value="cp"),
+        app_commands.Choice(name="Gear Score", value="gs"),
+    ])
+    async def admin_autoboard(self, ctx: commands.Context, channel: discord.TextChannel,
+                              spiel: Optional[str] = None, intervall: Optional[int] = None,
+                              sortierung: Optional[str] = "cp") -> None:
+        """Auto-Leaderboard einrichten: rendert das Board regelmäßig in einen Channel."""
+        enabled = await self.store.enabled_providers(ctx.guild)
+        key = self._normalize_provider_key(spiel) if spiel else (
+            enabled[0] if len(enabled) == 1 else None)
+        if key is None or key not in enabled:
+            avail = ", ".join(provider_name(k) for k in enabled) or "—"
+            await ctx.send(embed=E.err(f"Bitte Spiel angeben. Freigeschaltet: {avail}"))
+            return
+        perms = channel.permissions_for(ctx.guild.me)
+        if not (perms.send_messages and perms.attach_files):
+            await ctx.send(embed=E.err(
+                f"Mir fehlt in {channel.mention} das Recht, Nachrichten/Dateien zu senden."))
+            return
+        minutes = intervall if intervall else C.DEFAULT_LEADERBOARD_MINUTES
+        minutes = max(C.MIN_LEADERBOARD_MINUTES, int(minutes))
+        await self.store.set_leaderboard(
+            ctx.guild, key, channel_id=channel.id, interval_minutes=minutes, sort=sortierung)
+        sort_label = "Gear Score" if sortierung == "gs" else "Combat Power"
+        await ctx.send(embed=E.ok(
+            f"Auto-Leaderboard für **{provider_name(key)}** in {channel.mention} "
+            f"alle **{minutes} min** (nach {sort_label}). Es erscheint gleich."))
+        # Sofort einmal posten (nicht auf den Tick warten).
+        cfg = (await self.store.leaderboards(ctx.guild)).get(key)
+        if cfg:
+            try:
+                await self._post_leaderboard(ctx.guild, key, cfg)
+            except Exception:  # noqa: BLE001
+                log.exception("Erst-Post des Auto-Leaderboards fehlgeschlagen")
+
+    @admin.command(name="autoboardstop")
+    @app_commands.describe(spiel="Spiel (leer = das einzige freigeschaltete)")
+    @app_commands.autocomplete(spiel=_provider_autocomplete)
+    async def admin_autoboardstop(self, ctx: commands.Context, spiel: Optional[str] = None) -> None:
+        """Auto-Leaderboard für ein Spiel stoppen."""
+        enabled = await self.store.enabled_providers(ctx.guild)
+        key = self._normalize_provider_key(spiel) if spiel else (
+            enabled[0] if len(enabled) == 1 else None)
+        if key is None:
+            await ctx.send(embed=E.err("Bitte Spiel angeben."))
+            return
+        removed = await self.store.remove_leaderboard(ctx.guild, key)
+        if removed:
+            await ctx.send(embed=E.ok(f"Auto-Leaderboard für **{provider_name(key)}** gestoppt."))
+        else:
+            await ctx.send(embed=E.err(f"Für **{provider_name(key)}** war kein Auto-Leaderboard aktiv."))
 
     @admin.command(name="aktualisieren")
     @app_commands.describe(spiel="z. B. aion2", name="Charaktername", server="Servername")
