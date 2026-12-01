@@ -514,3 +514,104 @@ def _truncate(draw, text: str, font, max_w: float) -> str:
     while text and draw.textlength(text + ell, font=font) > max_w:
         text = text[:-1]
     return text + ell
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Leaderboard (pro Spiel)
+# ─────────────────────────────────────────────────────────────────────────────
+_LB_ROW = 54
+_RANK_COLORS = {1: (232, 194, 74), 2: (198, 204, 216), 3: (205, 143, 82)}
+
+
+async def render_leaderboard(rows, images, *, game_name: str, guild_name: str,
+                             sort_label: str, self_id: int) -> Optional[io.BytesIO]:
+    """Rendert ein Leaderboard als PNG. `rows` = Liste[(GameCharacter, member_name, user_id)],
+    bereits sortiert (Platz 1 zuerst)."""
+    if not pillow_available():
+        return None
+    urls = [c.portrait_url for (c, _m, _u) in rows if c.portrait_url]
+    icon_bytes: Dict[str, bytes] = {}
+    if images is not None:
+        try:
+            icon_bytes = await images.fetch_many(urls)
+        except Exception:  # noqa: BLE001
+            pass
+    loop = asyncio.get_event_loop()
+    try:
+        return await loop.run_in_executor(
+            None, _draw_leaderboard, rows, icon_bytes, game_name, guild_name, sort_label, self_id)
+    except Exception:  # noqa: BLE001
+        log.exception("Leaderboard-Rendering fehlgeschlagen")
+        return None
+
+
+def _draw_leaderboard(rows, icons, game_name, guild_name, sort_label, self_id) -> io.BytesIO:
+    from PIL import Image, ImageDraw
+
+    header_h = 76
+    footer_h = 36
+    height = header_h + len(rows) * _LB_ROW + footer_h
+
+    img = Image.new("RGB", (_W, height), _BG_BOTTOM)
+    draw = ImageDraw.Draw(img)
+    for yy in range(height):
+        t = yy / max(height - 1, 1)
+        draw.line([(0, yy), (_W, yy)],
+                  fill=tuple(int(_BG_TOP[i] + (_BG_BOTTOM[i] - _BG_TOP[i]) * t) for i in range(3)))
+
+    draw.text((_PAD, 20), "LEADERBOARD", font=_font(12, bold=True), fill=_ACCENT)
+    draw.text((_PAD, 38), game_name, font=_font(27, bold=True), fill=_WHITE)
+    draw.text((_W - _PAD, 24), guild_name, font=_font(14), fill=_INK_DIM, anchor="ra")
+    draw.text((_W - _PAD, 46), f"nach {sort_label} · {len(rows)} Charaktere",
+              font=_font(12), fill=_INK_FAINT, anchor="ra")
+    _hline(draw, header_h)
+
+    by_cp = sort_label.lower().startswith("combat")
+    y = header_h
+    for rank, (char, member_name, user_id) in enumerate(rows, start=1):
+        _lb_row(draw, img, icons, y, rank, char, member_name, user_id == self_id, by_cp)
+        y += _LB_ROW
+
+    cy = y + footer_h // 2
+    stand = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+    draw.text((_PAD, cy), f"Stand: {stand} Uhr", font=_font(11), fill=_INK_FAINT, anchor="lm")
+    draw.text((_W - _PAD, cy), "Herdenprofil", font=_font(11, bold=True), fill=_ACCENT, anchor="rm")
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
+def _lb_row(draw, img, icons, y, rank, char, member_name, is_self, by_cp) -> None:
+    mid = y + _LB_ROW // 2
+    if is_self:
+        draw.rounded_rectangle([_PAD - 8, y + 4, _W - _PAD + 8, y + _LB_ROW - 4],
+                               radius=8, fill=(26, 33, 50))
+
+    # Rang (Top 3 als farbiger Kreis, sonst Zahl)
+    rc = _RANK_COLORS.get(rank, _INK_DIM)
+    if rank <= 3:
+        draw.ellipse([_PAD, mid - 15, _PAD + 30, mid + 15], fill=rc)
+        draw.text((_PAD + 15, mid), str(rank), font=_font(15, bold=True), fill=_BG_BOTTOM, anchor="mm")
+    else:
+        draw.text((_PAD + 15, mid), str(rank), font=_font(16, bold=True), fill=rc, anchor="mm")
+
+    # Portrait
+    px = _PAD + 44
+    _icon_slot(draw, img, icons, char.portrait_url, px, mid - 20, 40, _ACCENT_DIM)
+
+    # Name + Meta
+    tx = px + 52
+    draw.text((tx, mid - 11), char.name or "?", font=_font(16, bold=True), fill=_WHITE, anchor="lm")
+    meta = " · ".join(x for x in [char.char_class, char.server, f"@{member_name}"] if x)
+    draw.text((tx, mid + 10), _truncate(draw, meta, _font(12), 430),
+              font=_font(12), fill=_INK_DIM, anchor="lm")
+
+    # Primär-/Sekundärwert rechts
+    rx = _W - _PAD
+    primary = char.combat_power if by_cp else char.item_level
+    sec_label, sec_val = ("Gear Score", char.item_level) if by_cp else ("Combat Power", char.combat_power)
+    draw.text((rx, mid - 10), _de_num(primary), font=_font(22, bold=True), fill=_CP, anchor="rm")
+    draw.text((rx, mid + 11), f"{sec_label} {_de_num(sec_val)}",
+              font=_font(11), fill=_INK_FAINT, anchor="rm")

@@ -412,6 +412,67 @@ class Herdenprofil(commands.Cog):
         await self._send_card(ctx, char)
 
     # ─────────────────────────────────────────────────────────────────────────
+    # /leaderboard – pro Spiel
+    # ─────────────────────────────────────────────────────────────────────────
+    async def _leaderboard_entries(self, guild: discord.Guild, provider_key: str):
+        """Sammelt für diese Gilde alle gecachten Charaktere des Spiels
+        (dedupliziert), zusammen mit dem jeweiligen Mitglied."""
+        all_members = await self.config.all_members(guild)
+        snaps = await self.store.all_snapshots()
+        seen = {}
+        for user_id, mdata in all_members.items():
+            member = guild.get_member(user_id)
+            member_name = member.display_name if member else f"User {user_id}"
+            for r in mdata.get("characters", []) or []:
+                ref = CharacterRef.from_dict(r)
+                if ref.provider != provider_key or ref.key() in seen:
+                    continue
+                snap = snaps.get(ref.key())
+                if not snap:
+                    continue
+                seen[ref.key()] = (GameCharacter.from_dict(snap), member_name, user_id)
+        return list(seen.values())
+
+    @commands.hybrid_command(name="leaderboard", aliases=["top"])
+    @commands.guild_only()
+    @app_commands.describe(spiel="Spiel (nur freigeschaltete)", sortierung="Wonach ranken?")
+    @app_commands.autocomplete(spiel=_provider_autocomplete)
+    @app_commands.choices(sortierung=[
+        app_commands.Choice(name="Combat Power", value="cp"),
+        app_commands.Choice(name="Gear Score", value="gs"),
+    ])
+    async def leaderboard(self, ctx: commands.Context, spiel: Optional[str] = None,
+                          sortierung: Optional[str] = "cp") -> None:
+        """Gilden-Leaderboard pro Spiel – rangiert nach Combat Power oder Gear Score."""
+        enabled = await self.store.enabled_providers(ctx.guild)
+        key = self._normalize_provider_key(spiel) if spiel else (
+            enabled[0] if len(enabled) == 1 else None)
+        if key is None or key not in enabled:
+            avail = ", ".join(provider_name(k) for k in enabled) or "—"
+            await ctx.send(embed=E.err(f"Bitte Spiel angeben. Freigeschaltet: {avail}"))
+            return
+        sort_label = "Gear Score" if sortierung == "gs" else "Combat Power"
+        async with ctx.typing():
+            entries = await self._leaderboard_entries(ctx.guild, key)
+            if not entries:
+                await ctx.send(embed=E.info(
+                    "Leaderboard leer",
+                    f"Für {provider_name(key)} sind noch keine Charaktere geladen. "
+                    f"Füge welche über `/profil bearbeiten` hinzu."))
+                return
+            entries.sort(
+                key=(lambda e: e[0].item_level if sortierung == "gs" else e[0].combat_power),
+                reverse=True)
+            top = entries[:15]
+            buf = await cards.render_leaderboard(
+                top, self.image_cache, game_name=provider_name(key),
+                guild_name=ctx.guild.name, sort_label=sort_label, self_id=ctx.author.id)
+        if buf is not None:
+            await ctx.send(file=discord.File(buf, filename="leaderboard.png"))
+        else:
+            await ctx.send(embed=E.leaderboard(provider_name(key), top, sort_label, ctx.author.id))
+
+    # ─────────────────────────────────────────────────────────────────────────
     # /herdenprofil (Admin)
     # ─────────────────────────────────────────────────────────────────────────
     @commands.hybrid_group(name="herdenprofil")

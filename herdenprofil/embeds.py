@@ -27,6 +27,25 @@ def info(title: str, description: str = "") -> discord.Embed:
     return discord.Embed(title=title, description=description or None, color=C.COLOR_INFO)
 
 
+def leaderboard(game_name: str, rows, sort_label: str, self_id: int) -> discord.Embed:
+    """Embed-Fallback des Leaderboards (falls Pillow fehlt).
+    rows = Liste[(GameCharacter, member_name, user_id)], bereits sortiert."""
+    embed = discord.Embed(title=f"🏆 Leaderboard – {game_name}", color=C.COLOR_BRAND)
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    by_cp = sort_label.lower().startswith("combat")
+    lines = []
+    for rank, (char, member_name, user_id) in enumerate(rows[:15], start=1):
+        tag = medals.get(rank, f"`#{rank}`")
+        val = char.combat_power if by_cp else char.item_level
+        val_str = f"{val:,}".replace(",", ".")
+        mark = " ⬅️" if user_id == self_id else ""
+        lines.append(f"{tag} **{char.name}** · {char.char_class or '?'} · {member_name} — "
+                     f"{val_str}{mark}")
+    embed.description = "\n".join(lines) or "—"
+    embed.set_footer(text=f"nach {sort_label} · Herdenprofil")
+    return embed
+
+
 # ── Server-Profil ─────────────────────────────────────────────────────────────
 def server_profile(member: discord.Member, data: Dict[str, Any],
                    characters: List[GameCharacter]) -> discord.Embed:
