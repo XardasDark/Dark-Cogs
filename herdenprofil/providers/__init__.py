@@ -28,6 +28,8 @@ __all__ = [
     "TitleEntry",
     "Aion2Provider",
     "build_providers",
+    "provider_choices",
+    "provider_name",
     "PROVIDER_CLASSES",
 ]
 
@@ -46,3 +48,9 @@ def build_providers(http, *, aion_region: str = "eu", aion_locale: str = "de-DE"
 
 def provider_choices() -> List[str]:
     return list(PROVIDER_CLASSES.keys())
+
+
+def provider_name(key: str) -> str:
+    """Anzeigename eines Providers (z. B. 'aion2' → 'Aion 2')."""
+    cls = PROVIDER_CLASSES.get(key)
+    return cls.name if cls else key

@@ -40,11 +40,12 @@ from . import embeds as E
 from . import cards
 from .http import HttpClient, RateLimitError
 from .images import ImageCache
-from .providers import build_providers, provider_choices
+from .providers import build_providers, provider_choices, provider_name
 from .providers.base import BaseProvider, CharacterRef, GameCharacter
 from .scheduler import RefreshScheduler
 from .storage import Store
 from .translate import ShugoTranslator
+from .views import OwnCharView, ProfileWizardView
 
 log = logging.getLogger("red.dark-cogs.herdenprofil")
 
@@ -149,13 +150,84 @@ class Herdenprofil(commands.Cog):
                 return snap
         return await self._fetch_and_store(provider, ref, locale=locale)
 
-    async def _send_card(self, ctx: commands.Context, char: GameCharacter) -> None:
+    async def _render_file(self, char: GameCharacter) -> Optional[discord.File]:
         buf = await cards.render_card(char, self.image_cache)
         if buf is not None:
-            file = discord.File(buf, filename=f"{(char.name or 'char')}.png")
+            return discord.File(buf, filename=f"{(char.name or 'char')}.png")
+        return None
+
+    async def _send_card(self, ctx: commands.Context, char: GameCharacter) -> None:
+        file = await self._render_file(char)
+        if file is not None:
             await ctx.send(file=file)
         else:
             await ctx.send(embed=E.character_fallback(char))
+
+    async def _char_from_ref(self, guild: discord.Guild, ref: CharacterRef) -> GameCharacter:
+        """Lädt einen verknüpften Charakter: Snapshot bevorzugt, sonst frisch."""
+        snap = await self.store.get_snapshot(ref)
+        if snap is not None:
+            return snap
+        provider = await self._get_provider(guild, ref.provider)
+        if provider is None:
+            raise ValueError(f"Spiel „{ref.provider}“ ist nicht aktiviert und kein Cache vorhanden.")
+        _region, locale = await self.store.aion_region_locale(guild)
+        return await self._fetch_and_store(provider, ref, locale=locale)
+
+    async def _match_own_ref(self, refs: List[CharacterRef], token: str) -> Optional[CharacterRef]:
+        """Findet eine der eigenen Referenzen über den Autocomplete-Wert
+        (provider|char_id) oder – bei Freitext – über den Charakternamen."""
+        if "|" in token:
+            provider, char_id = token.split("|", 1)
+            return next((r for r in refs if r.provider == provider and r.char_id == char_id), None)
+        want = token.strip().lower()
+        snaps = await self.store.all_snapshots()
+        for r in refs:
+            snap = snaps.get(r.key())
+            if snap and snap.get("name", "").lower() == want:
+                return r
+        return None
+
+    # ── Autocomplete-Callbacks ────────────────────────────────────────────────
+    async def _provider_autocomplete(self, interaction: discord.Interaction, current: str):
+        enabled = await self.store.enabled_providers(interaction.guild)
+        cur = (current or "").lower()
+        out = []
+        for k in enabled:
+            disp = provider_name(k)
+            if cur in k.lower() or cur in disp.lower():
+                out.append(app_commands.Choice(name=disp, value=k))
+        return out[:25]
+
+    async def _server_autocomplete(self, interaction: discord.Interaction, current: str):
+        spiel = getattr(interaction.namespace, "spiel", None)
+        key = self._normalize_provider_key(spiel) if spiel else None
+        if key is None:
+            return []
+        provider = await self._get_provider(interaction.guild, key)
+        if provider is None:
+            return []
+        try:
+            servers = await provider.servers()
+        except Exception:  # noqa: BLE001
+            return []
+        cur = (current or "").lower()
+        return [app_commands.Choice(name=s, value=s) for s in servers if cur in s.lower()][:25]
+
+    async def _own_char_autocomplete(self, interaction: discord.Interaction, current: str):
+        refs = await self.store.list_characters(interaction.user)
+        snaps = await self.store.all_snapshots()
+        cur = (current or "").lower()
+        out = []
+        for r in refs:
+            snap = snaps.get(r.key())
+            if snap and snap.get("name"):
+                label = f"{snap['name']} · {snap.get('server', '')}"
+            else:
+                label = f"{r.char_id[:10]}… ({r.provider})"
+            if cur in label.lower():
+                out.append(app_commands.Choice(name=label[:100], value=f"{r.provider}|{r.char_id}"))
+        return out[:25]
 
     # ─────────────────────────────────────────────────────────────────────────
     # /profil
@@ -181,10 +253,20 @@ class Herdenprofil(commands.Cog):
                 chars.append(snap)
         await ctx.send(embed=E.server_profile(member, data, chars))
 
+    @profil.command(name="bearbeiten")
+    async def profil_bearbeiten(self, ctx: commands.Context) -> None:
+        """Profil per Wizard bearbeiten: Geburtstag, Spiele, Charaktere."""
+        if ctx.interaction is None:
+            await ctx.send("Bitte nutze `/profil bearbeiten` als Slash-Befehl.")
+            return
+        view = ProfileWizardView(self, ctx.author)
+        await view.load()
+        view.message = await ctx.send(embed=view.embed(), view=view, ephemeral=True)
+
     @profil.command(name="geburtstag")
     @app_commands.describe(datum="Format TT.MM oder TT.MM.JJJJ (leer = löschen)")
     async def profil_geburtstag(self, ctx: commands.Context, datum: Optional[str] = None) -> None:
-        """Geburtstag setzen."""
+        """Geburtstag setzen (schnell, ohne Wizard)."""
         value = (datum or "").strip() or None
         if value and not _looks_like_date(value):
             await ctx.send(embed=E.err("Bitte Format `TT.MM` oder `TT.MM.JJJJ` verwenden."))
@@ -192,16 +274,9 @@ class Herdenprofil(commands.Cog):
         await self.store.set_birthday(ctx.author, value)
         await ctx.send(embed=E.ok("Geburtstag gespeichert." if value else "Geburtstag gelöscht."))
 
-    @profil.command(name="spiele")
-    @app_commands.describe(liste="Spiele, Komma-getrennt (z. B. Aion 2, WoW, FFXIV)")
-    async def profil_spiele(self, ctx: commands.Context, *, liste: str = "") -> None:
-        """Gespielte Spiele setzen."""
-        games = [g.strip() for g in liste.split(",") if g.strip()]
-        await self.store.set_games(ctx.author, games)
-        await ctx.send(embed=E.ok(f"{len(games)} Spiel(e) gespeichert." if games else "Spiele-Liste geleert."))
-
     @profil.command(name="verknuepfen", aliases=["verknüpfen"])
-    @app_commands.describe(spiel="z. B. aion2", name="Charaktername", server="Servername (z. B. Azphel)")
+    @app_commands.describe(spiel="Spiel (nur freigeschaltete)", name="Charaktername", server="Servername (z. B. Azphel)")
+    @app_commands.autocomplete(spiel=_provider_autocomplete, server=_server_autocomplete)
     async def profil_verknuepfen(self, ctx: commands.Context, spiel: str, name: str, *, server: str) -> None:
         """Charakter suchen & mit deinem Profil verknüpfen."""
         key = self._normalize_provider_key(spiel)
@@ -268,13 +343,55 @@ class Herdenprofil(commands.Cog):
         await ctx.send(embed=E.info(f"Charaktere von {member.display_name}", "\n".join(lines)))
 
     # ─────────────────────────────────────────────────────────────────────────
-    # /char (on demand)
+    # /char – eigene Charaktere (Vorauswahl), /charsuche – beliebige
     # ─────────────────────────────────────────────────────────────────────────
     @commands.hybrid_command(name="char")
     @commands.guild_only()
-    @app_commands.describe(spiel="z. B. aion2", name="Charaktername", server="Servername")
-    async def char(self, ctx: commands.Context, spiel: str, name: str, *, server: str) -> None:
-        """Charakterkarte rendern (ohne zu verknüpfen)."""
+    @app_commands.describe(charakter="Einer deiner Charaktere (leer = Auswahlmenü)")
+    @app_commands.autocomplete(charakter=_own_char_autocomplete)
+    async def char(self, ctx: commands.Context, *, charakter: Optional[str] = None) -> None:
+        """Deinen verknüpften Charakter anzeigen – mit Vorauswahl, kein Tippen nötig."""
+        refs = await self.store.list_characters(ctx.author)
+
+        # Konkreter Charakter gewählt (Autocomplete-Wert oder Name).
+        if charakter:
+            ref = await self._match_own_ref(refs, charakter)
+            if ref is None:
+                await ctx.send(embed=E.err(
+                    "Dieser Charakter ist nicht in deinem Profil. Für fremde Charaktere: `/charsuche`."))
+                return
+            await self._render_own(ctx, ref)
+            return
+
+        if not refs:
+            await ctx.send(embed=E.info(
+                "Keine Charaktere",
+                "Füge welche über `/profil bearbeiten` hinzu – oder nutze `/charsuche`."))
+            return
+        if len(refs) == 1:
+            await self._render_own(ctx, refs[0])
+            return
+
+        # Mehrere → Auswahlmenü.
+        snaps = await self.store.all_snapshots()
+        await ctx.send(content="Welchen Charakter möchtest du sehen?",
+                       view=OwnCharView(self, refs, snaps, ctx.author))
+
+    async def _render_own(self, ctx: commands.Context, ref: CharacterRef) -> None:
+        async with ctx.typing():
+            try:
+                char = await self._char_from_ref(ctx.guild, ref)
+            except Exception as exc:  # noqa: BLE001
+                await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
+                return
+        await self._send_card(ctx, char)
+
+    @commands.hybrid_command(name="charsuche")
+    @commands.guild_only()
+    @app_commands.describe(spiel="Spiel (nur freigeschaltete)", name="Charaktername", server="Servername")
+    @app_commands.autocomplete(spiel=_provider_autocomplete, server=_server_autocomplete)
+    async def charsuche(self, ctx: commands.Context, spiel: str, name: str, *, server: str) -> None:
+        """Beliebigen Charakter suchen & als Karte anzeigen (ohne zu verknüpfen)."""
         key = self._normalize_provider_key(spiel)
         if key is None:
             await ctx.send(embed=E.err(f"Unbekanntes Spiel. Verfügbar: {', '.join(provider_choices())}"))
@@ -289,7 +406,7 @@ class Herdenprofil(commands.Cog):
                 await ctx.send(embed=E.err(str(exc)))
                 return
             except Exception as exc:  # noqa: BLE001
-                log.exception("char fehlgeschlagen")
+                log.exception("charsuche fehlgeschlagen")
                 await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
                 return
         await self._send_card(ctx, char)

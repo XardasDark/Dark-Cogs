@@ -1,0 +1,308 @@
+"""
+views.py – Interaktive Komponenten (Wizard, Modals, Select-Menüs)
+
+  ProfileWizardView   – /profil bearbeiten: Geburtstag, Spiele, Charaktere
+  BirthdayModal       – Geburtstag eingeben
+  AddCharModal        – Charaktername + Server eingeben (Spiel vorab gewählt)
+  GamesView/Select    – Mehrfachauswahl der gespielten Spiele (nur freigeschaltete)
+  AddCharGameView     – Spielauswahl vor dem Hinzufügen (nur freigeschaltete)
+  RemoveCharView      – verknüpften Charakter entfernen
+  OwnCharView/Select  – /char: eigenen Charakter zum Rendern auswählen
+
+Alle Selects zeigen ausschließlich die auf dem Server freigeschalteten Spiele.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import List, Optional
+
+import discord
+
+from . import constants as C
+from . import embeds as E
+from .providers import provider_name
+from .providers.base import CharacterRef
+
+log = logging.getLogger("red.dark-cogs.herdenprofil.views")
+
+
+def _looks_like_date(value: str) -> bool:
+    parts = value.split(".")
+    if len(parts) not in (2, 3):
+        return False
+    try:
+        day, month = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    if not (1 <= day <= 31 and 1 <= month <= 12):
+        return False
+    if len(parts) == 3 and not parts[2].isdigit():
+        return False
+    return True
+
+
+def _ref_label(ref: CharacterRef, snap: Optional[dict]) -> str:
+    if snap and snap.get("name"):
+        srv = snap.get("server") or ref.server
+        return f"{snap['name']} · {srv}"[:100]
+    return f"{ref.char_id[:10]}… ({ref.provider})"[:100]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Modals
+# ─────────────────────────────────────────────────────────────────────────────
+class BirthdayModal(discord.ui.Modal, title="Geburtstag"):
+    value = discord.ui.TextInput(
+        label="Geburtstag (TT.MM oder TT.MM.JJJJ)",
+        placeholder="z. B. 24.12 oder 24.12.1990",
+        required=False, max_length=10,
+    )
+
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        super().__init__()
+        self.wizard = wizard
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        v = str(self.value).strip() or None
+        if v and not _looks_like_date(v):
+            await interaction.response.send_message(
+                embed=E.err("Bitte Format `TT.MM` oder `TT.MM.JJJJ` verwenden."), ephemeral=True)
+            return
+        await self.wizard.cog.store.set_birthday(self.wizard.member, v)
+        await self.wizard.load()
+        await interaction.response.edit_message(embed=self.wizard.embed(), view=self.wizard)
+
+
+class AddCharModal(discord.ui.Modal, title="Charakter hinzufügen"):
+    name = discord.ui.TextInput(label="Charaktername", required=True, max_length=40)
+    server = discord.ui.TextInput(label="Server", placeholder="z. B. Azphel", required=True, max_length=40)
+
+    def __init__(self, wizard: "ProfileWizardView", game_key: str) -> None:
+        super().__init__(title=f"Charakter hinzufügen – {provider_name(game_key)}")
+        self.wizard = wizard
+        self.game_key = game_key
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        cog = self.wizard.cog
+        try:
+            char = await cog._resolve_and_fetch(
+                self.wizard.guild, self.game_key, str(self.name), str(self.server), force=True)
+        except Exception as exc:  # noqa: BLE001
+            await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"), ephemeral=True)
+            return
+        added = await cog.store.add_character(self.wizard.member, char.ref)
+        prefix = "Verknüpft" if added else "Bereits verknüpft – aktualisiert"
+        file = await cog._render_file(char)
+        if file is not None:
+            await interaction.followup.send(content=f"✅ {prefix}: **{char.name}**", file=file, ephemeral=True)
+        else:
+            await interaction.followup.send(embed=E.character_fallback(char), ephemeral=True)
+        await self.wizard.refresh()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Select-Menüs
+# ─────────────────────────────────────────────────────────────────────────────
+class GamesSelect(discord.ui.Select):
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        self.wizard = wizard
+        current = set(wizard.data.get("games") or [])
+        options = [
+            discord.SelectOption(label=provider_name(k), value=k,
+                                 default=(provider_name(k) in current))
+            for k in wizard.enabled
+        ]
+        super().__init__(placeholder="Spiele wählen, die du spielst …",
+                         min_values=0, max_values=len(options) or 1, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        games = [provider_name(v) for v in self.values]
+        await self.wizard.cog.store.set_games(self.wizard.member, games)
+        await interaction.response.edit_message(
+            content=f"✅ Gespeichert: {', '.join(games) if games else '—'}", view=None)
+        await self.wizard.refresh()
+
+
+class GamesView(discord.ui.View):
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        super().__init__(timeout=120)
+        self.add_item(GamesSelect(wizard))
+
+
+class AddCharGameSelect(discord.ui.Select):
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        self.wizard = wizard
+        options = [discord.SelectOption(label=provider_name(k), value=k) for k in wizard.enabled]
+        super().__init__(placeholder="Für welches Spiel? …", min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(AddCharModal(self.wizard, self.values[0]))
+
+
+class AddCharGameView(discord.ui.View):
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        super().__init__(timeout=120)
+        self.add_item(AddCharGameSelect(wizard))
+
+
+class RemoveCharSelect(discord.ui.Select):
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        self.wizard = wizard
+        options = [
+            discord.SelectOption(label=_ref_label(r, snap), value=f"{r.provider}|{r.char_id}")
+            for r, snap in wizard.chars[:25]
+        ]
+        super().__init__(placeholder="Charakter entfernen …", min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        provider, char_id = self.values[0].split("|", 1)
+        await self.wizard.cog.store.remove_character(self.wizard.member, provider, char_id)
+        await interaction.response.edit_message(content="✅ Charakter entfernt.", view=None)
+        await self.wizard.refresh()
+
+
+class RemoveCharView(discord.ui.View):
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        super().__init__(timeout=120)
+        self.add_item(RemoveCharSelect(wizard))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Wizard
+# ─────────────────────────────────────────────────────────────────────────────
+class ProfileWizardView(discord.ui.View):
+    def __init__(self, cog, member: discord.Member) -> None:
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.member = member
+        self.guild = member.guild
+        self.message: Optional[discord.Message] = None
+        self.data: dict = {}
+        self.chars: List = []          # Liste[(CharacterRef, snap-dict|None)]
+        self.enabled: List[str] = []
+
+    async def load(self) -> None:
+        self.data = await self.cog.store.profile(self.member)
+        refs = await self.cog.store.list_characters(self.member)
+        snaps = await self.cog.store.all_snapshots()
+        self.chars = [(r, snaps.get(r.key())) for r in refs]
+        self.enabled = await self.cog.store.enabled_providers(self.guild)
+
+    def embed(self) -> discord.Embed:
+        e = discord.Embed(title=f"Profil bearbeiten – {self.member.display_name}",
+                          color=C.COLOR_BRAND)
+        e.set_thumbnail(url=self.member.display_avatar.url)
+        e.add_field(name="Geburtstag", value=self.data.get("birthday") or "—", inline=True)
+        games = self.data.get("games") or []
+        e.add_field(name="Spiele", value=", ".join(games) if games else "—", inline=True)
+        if self.chars:
+            lines = [f"• **{snap['name']}** · {snap.get('server', '')} ({r.provider})"
+                     if snap else f"• `{r.char_id[:10]}…` ({r.provider})"
+                     for r, snap in self.chars]
+            e.add_field(name="Charaktere", value="\n".join(lines), inline=False)
+        else:
+            e.add_field(name="Charaktere", value="— noch keine verknüpft —", inline=False)
+        e.set_footer(text="Bearbeite dein Profil über die Buttons unten.")
+        return e
+
+    async def refresh(self) -> None:
+        await self.load()
+        if self.message is not None:
+            try:
+                await self.message.edit(embed=self.embed(), view=self)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.member.id:
+            await interaction.response.send_message("Das ist nicht dein Profil.", ephemeral=True)
+            return False
+        return True
+
+    # ── Buttons ───────────────────────────────────────────────────────────────
+    @discord.ui.button(label="Geburtstag", emoji="🎂", style=discord.ButtonStyle.secondary)
+    async def btn_birthday(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(BirthdayModal(self))
+
+    @discord.ui.button(label="Spiele", emoji="🎮", style=discord.ButtonStyle.secondary)
+    async def btn_games(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not self.enabled:
+            await interaction.response.send_message(
+                embed=E.err("Auf diesem Server ist kein Spiel freigeschaltet."), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            content="Welche Spiele spielst du?", view=GamesView(self), ephemeral=True)
+
+    @discord.ui.button(label="Charakter hinzufügen", emoji="➕", style=discord.ButtonStyle.primary)
+    async def btn_add(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not self.enabled:
+            await interaction.response.send_message(
+                embed=E.err("Auf diesem Server ist kein Spiel freigeschaltet."), ephemeral=True)
+            return
+        if len(self.enabled) == 1:
+            await interaction.response.send_modal(AddCharModal(self, self.enabled[0]))
+        else:
+            await interaction.response.send_message(
+                content="Für welches Spiel?", view=AddCharGameView(self), ephemeral=True)
+
+    @discord.ui.button(label="Charakter entfernen", emoji="➖", style=discord.ButtonStyle.secondary)
+    async def btn_remove(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not self.chars:
+            await interaction.response.send_message(
+                embed=E.err("Du hast keine Charaktere verknüpft."), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            content="Welchen Charakter entfernen?", view=RemoveCharView(self), ephemeral=True)
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# /char – eigene Charaktere auswählen
+# ─────────────────────────────────────────────────────────────────────────────
+class OwnCharSelect(discord.ui.Select):
+    def __init__(self, cog, refs: List[CharacterRef], snaps: dict) -> None:
+        self.cog = cog
+        self.refs = refs
+        options = [
+            discord.SelectOption(label=_ref_label(r, snaps.get(r.key())),
+                                 value=f"{r.provider}|{r.char_id}")
+            for r in refs[:25]
+        ]
+        super().__init__(placeholder="Deinen Charakter wählen …",
+                         min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(thinking=True)
+        provider, char_id = self.values[0].split("|", 1)
+        ref = next((r for r in self.refs if r.provider == provider and r.char_id == char_id), None)
+        if ref is None:
+            await interaction.followup.send(embed=E.err("Charakter nicht gefunden."))
+            return
+        try:
+            char = await self.cog._char_from_ref(interaction.guild, ref)
+        except Exception as exc:  # noqa: BLE001
+            await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
+            return
+        file = await self.cog._render_file(char)
+        if file is not None:
+            await interaction.followup.send(file=file)
+        else:
+            await interaction.followup.send(embed=E.character_fallback(char))
+
+
+class OwnCharView(discord.ui.View):
+    def __init__(self, cog, refs: List[CharacterRef], snaps: dict, member: discord.Member) -> None:
+        super().__init__(timeout=120)
+        self.member = member
+        self.add_item(OwnCharSelect(cog, refs, snaps))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.member.id
