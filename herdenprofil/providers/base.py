@@ -159,6 +159,11 @@ class GameCharacter:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "GameCharacter":
+        # Defensiv: akzeptiere auch die Custom-Group-Hülle {"data": {...}},
+        # falls ein Snapshot nicht ausgepackt übergeben wurde.
+        if isinstance(d, dict) and "ref" not in d and isinstance(d.get("data"), dict):
+            d = d["data"]
+        d = d or {}
         return cls(
             ref=CharacterRef.from_dict(d.get("ref", {})),
             name=d.get("name", ""),

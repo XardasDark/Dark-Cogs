@@ -22,7 +22,7 @@ import discord
 from . import constants as C
 from . import embeds as E
 from .providers import provider_name
-from .providers.base import CharacterRef
+from .providers.base import CharacterRef, GameCharacter
 
 log = logging.getLogger("red.dark-cogs.herdenprofil.views")
 
@@ -42,10 +42,9 @@ def _looks_like_date(value: str) -> bool:
     return True
 
 
-def _ref_label(ref: CharacterRef, snap: Optional[dict]) -> str:
-    if snap and snap.get("name"):
-        srv = snap.get("server") or ref.server
-        return f"{snap['name']} · {srv}"[:100]
+def _ref_label(ref: CharacterRef, char: Optional[GameCharacter]) -> str:
+    if char is not None and char.name:
+        return f"{char.name} · {char.server or ref.server}"[:100]
     return f"{ref.char_id[:10]}… ({ref.provider})"[:100]
 
 
@@ -187,7 +186,10 @@ class ProfileWizardView(discord.ui.View):
         self.data = await self.cog.store.profile(self.member)
         refs = await self.cog.store.list_characters(self.member)
         snaps = await self.cog.store.all_snapshots()
-        self.chars = [(r, snaps.get(r.key())) for r in refs]
+        self.chars = []
+        for r in refs:
+            raw = snaps.get(r.key())
+            self.chars.append((r, GameCharacter.from_dict(raw) if raw else None))
         self.enabled = await self.cog.store.enabled_providers(self.guild)
 
     def embed(self) -> discord.Embed:
@@ -198,9 +200,12 @@ class ProfileWizardView(discord.ui.View):
         games = self.data.get("games") or []
         e.add_field(name="Spiele", value=", ".join(games) if games else "—", inline=True)
         if self.chars:
-            lines = [f"• **{snap['name']}** · {snap.get('server', '')} ({r.provider})"
-                     if snap else f"• `{r.char_id[:10]}…` ({r.provider})"
-                     for r, snap in self.chars]
+            lines = []
+            for r, char in self.chars:
+                if char is not None and char.name:
+                    lines.append(f"• **{char.name}** · {char.server or ''} ({r.provider})")
+                else:
+                    lines.append(f"• `{r.char_id[:10]}…` ({r.provider})")
             e.add_field(name="Charaktere", value="\n".join(lines), inline=False)
         else:
             e.add_field(name="Charaktere", value="— noch keine verknüpft —", inline=False)
@@ -271,11 +276,12 @@ class OwnCharSelect(discord.ui.Select):
     def __init__(self, cog, refs: List[CharacterRef], snaps: dict) -> None:
         self.cog = cog
         self.refs = refs
-        options = [
-            discord.SelectOption(label=_ref_label(r, snaps.get(r.key())),
-                                 value=f"{r.provider}|{r.char_id}")
-            for r in refs[:25]
-        ]
+        options = []
+        for r in refs[:25]:
+            raw = snaps.get(r.key())
+            char = GameCharacter.from_dict(raw) if raw else None
+            options.append(discord.SelectOption(label=_ref_label(r, char),
+                                                value=f"{r.provider}|{r.char_id}"))
         super().__init__(placeholder="Deinen Charakter wählen …",
                          min_values=1, max_values=1, options=options)
 

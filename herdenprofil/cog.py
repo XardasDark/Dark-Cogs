@@ -221,9 +221,10 @@ class Herdenprofil(commands.Cog):
         cur = (current or "").lower()
         out = []
         for r in refs:
-            snap = snaps.get(r.key())
-            if snap and snap.get("name"):
-                label = f"{snap['name']} · {snap.get('server', '')}"
+            raw = snaps.get(r.key())
+            char = GameCharacter.from_dict(raw) if raw else None
+            if char is not None and char.name:
+                label = f"{char.name} · {char.server}"
             else:
                 label = f"{r.char_id[:10]}… ({r.provider})"
             if cur in label.lower():
