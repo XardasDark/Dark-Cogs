@@ -17,6 +17,7 @@ Design:
 from __future__ import annotations
 
 import asyncio
+import datetime
 import io
 import logging
 import os
@@ -52,7 +53,10 @@ _LINE = (38, 45, 62)
 _INK = (215, 220, 237)
 _INK_DIM = (139, 147, 167)
 _INK_FAINT = (102, 110, 130)
-_FACTION = (154, 124, 224)
+# Akzent für Überschriften/Rahmen/Marke – bewusst BLAU, damit es sich klar von
+# der (lila) „Legend"-Rarität unterscheidet.
+_ACCENT = (123, 158, 224)   # #7b9ee0 – Stahlblau
+_ACCENT_DIM = (86, 112, 166)  # dezentere Variante für Rahmen/Trennlinien-Akzente
 _CP = (236, 194, 76)
 _WHITE = (244, 245, 251)
 
@@ -233,7 +237,7 @@ def _draw(char: GameCharacter, icons: Dict[str, bytes]) -> io.BytesIO:
         y = _draw_arcana(draw, img, char, icons, y, arcana_h)
     if comp_h:
         y = _draw_companions(draw, img, char, icons, y, comp_h)
-    _draw_footer(draw, y, footer_h)
+    _draw_footer(draw, char, y, footer_h)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -285,14 +289,14 @@ def _draw_header(draw, img, char, icons, y0: int, h: int) -> int:
     if not pasted:
         _portrait_placeholder(draw, px, py)
     draw.rounded_rectangle([px, py, px + _PORTRAIT_W, py + _PORTRAIT_H],
-                           radius=10, outline=_FACTION, width=1)
+                           radius=10, outline=_ACCENT, width=1)
     _badge(draw, px + _PORTRAIT_W // 2, py + _PORTRAIT_H - 12,
            f"LV {char.level}" if char.level else "LV ?")
 
     ix = px + _PORTRAIT_W + 22
     cy = top
     if char.title:
-        draw.text((ix, cy), f"« {char.title} »", font=_font(15), fill=_FACTION)
+        draw.text((ix, cy), f"« {char.title} »", font=_font(15), fill=_ACCENT)
         cy += 24
     draw.text((ix, cy), char.name or "Unbekannt", font=_font(34, bold=True), fill=_WHITE)
     cy += 45
@@ -322,11 +326,11 @@ def _draw_header(draw, img, char, icons, y0: int, h: int) -> int:
 # ── Titel ─────────────────────────────────────────────────────────────────────
 def _draw_titles(draw, img, char, icons, y0: int, h: int) -> int:
     cy = y0 + h // 2
-    draw.text((_PAD, cy), "TITEL", font=_font(11, bold=True), fill=_FACTION, anchor="lm")
+    draw.text((_PAD, cy), "TITEL", font=_font(11, bold=True), fill=_ACCENT, anchor="lm")
     x = _PAD + 64
     if char.title:
         x = _chip(draw, img, icons, x, cy, char.title,
-                  outline=_FACTION, text_fill=_WHITE, star=True)
+                  outline=_ACCENT, text_fill=_WHITE, star=True)
     for t in [t for t in char.titles if not t.displayed][:3]:
         if x > _W - 200:
             break
@@ -345,7 +349,7 @@ def _draw_gear(draw, img, char, icons, weapons, armor, jewelry, y0: int, h: int)
     top = y0 + 16
     for i, (label, items) in enumerate(cols):
         cx = _PAD + i * col_w
-        draw.text((cx, top), label, font=_font(11, bold=True), fill=_FACTION)
+        draw.text((cx, top), label, font=_font(11, bold=True), fill=_ACCENT)
         ry = top + 24
         for it in items:
             _gear_row(draw, img, icons, cx, ry, col_w - 18, it)
@@ -376,7 +380,7 @@ def _gear_row(draw, img, icons, x: int, y: int, w: int, it: EquipItem) -> None:
 # ── Arcana ────────────────────────────────────────────────────────────────────
 def _draw_arcana(draw, img, char, icons, y0: int, h: int) -> int:
     top = y0 + 16
-    draw.text((_PAD, top), "ARCANA", font=_font(11, bold=True), fill=_FACTION)
+    draw.text((_PAD, top), "ARCANA", font=_font(11, bold=True), fill=_ACCENT)
     gy = top + 20
     cell_w = (_W - 2 * _PAD) // max(len(char.arcana), 1)
     for i, it in enumerate(char.arcana):
@@ -413,7 +417,7 @@ def _draw_companions(draw, img, char, icons, y0: int, h: int) -> int:
         draw.text((tx, mid + 9), detail, font=_font(15), fill=_INK, anchor="lm")
 
     if char.pet:
-        block(_PAD, "PET", char.pet.name or "—", char.pet.icon, _FACTION,
+        block(_PAD, "PET", char.pet.name or "—", char.pet.icon, _ACCENT,
               level=char.pet.level)
     if char.wings:
         draw.line([(half - 16, y0 + 10), (half - 16, y0 + h - 10)], fill=_LINE, width=1)
@@ -425,7 +429,7 @@ def _draw_companions(draw, img, char, icons, y0: int, h: int) -> int:
 
 
 # ── Footer ────────────────────────────────────────────────────────────────────
-def _draw_footer(draw, y0: int, h: int) -> None:
+def _draw_footer(draw, char, y0: int, h: int) -> None:
     cy = y0 + h // 2
     legend = [("Unique", "#e8a24a"), ("Legend", "#bd7ced"),
               ("Special", "#45cece"), ("Rare", "#58c06a"), ("Normal", "#9aa4b2")]
@@ -434,8 +438,17 @@ def _draw_footer(draw, y0: int, h: int) -> None:
         draw.rounded_rectangle([x, cy - 4, x + 9, cy + 5], radius=2, fill=_hex_rgb(hexc))
         draw.text((x + 14, cy), name, font=_font(11), fill=_INK_FAINT, anchor="lm")
         x += 14 + int(draw.textlength(name, font=_font(11))) + 18
-    draw.text((_W - _PAD, cy), "Herdenprofil", font=_font(11, bold=True),
-              fill=_FACTION, anchor="rm")
+
+    # Zeitstempel (Stand des Snapshots) + Marke, rechtsbündig.
+    if char.fetched_at:
+        stand = datetime.datetime.fromtimestamp(char.fetched_at).strftime("%d.%m.%Y %H:%M")
+    else:
+        stand = "—"
+    rx = _W - _PAD
+    draw.text((rx, cy), "Herdenprofil", font=_font(11, bold=True), fill=_ACCENT, anchor="rm")
+    brand_w = int(draw.textlength("Herdenprofil", font=_font(11, bold=True)))
+    draw.text((rx - brand_w - 10, cy), f"Stand: {stand} Uhr  ·",
+              font=_font(11), fill=_INK_FAINT, anchor="rm")
 
 
 # ── kleine Helfer ─────────────────────────────────────────────────────────────
@@ -443,7 +456,7 @@ def _badge(draw, cx: int, cy: int, text: str) -> None:
     f = _font(11, bold=True)
     w = draw.textlength(text, font=f)
     draw.rounded_rectangle([cx - w // 2 - 10, cy - 10, cx + w // 2 + 10, cy + 10],
-                           radius=10, fill=(9, 11, 18), outline=_FACTION, width=1)
+                           radius=10, fill=(9, 11, 18), outline=_ACCENT, width=1)
     draw.text((cx, cy), text, font=f, fill=(243, 238, 252), anchor="mm")
 
 
@@ -472,7 +485,7 @@ def _chip(draw, img, icons, x: int, cy: int, text: str, *, outline, text_fill,
 def _portrait_placeholder(draw, x: int, y: int) -> None:
     draw.rounded_rectangle([x, y, x + _PORTRAIT_W, y + _PORTRAIT_H], radius=10, fill=_PANEL)
     draw.text((x + _PORTRAIT_W // 2, y + _PORTRAIT_H // 2), "?",
-              font=_font(40, bold=True), fill=_FACTION, anchor="mm")
+              font=_font(40, bold=True), fill=_ACCENT, anchor="mm")
 
 
 def _fit(img, w: int, h: int):
