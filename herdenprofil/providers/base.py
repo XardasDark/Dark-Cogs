@@ -29,9 +29,10 @@ class CharacterRef:
     server: str = ""              # Anzeigename des Servers/Welt
     server_id: str = ""           # technische Server-ID (falls nötig)
     region: str = ""              # z. B. "eu"
+    verified: bool = False        # Besitz per Titel-Nachweis bestätigt?
 
     def key(self) -> str:
-        """Eindeutiger Cache-Schlüssel über alle Spiele hinweg."""
+        """Eindeutiger Cache-Schlüssel über alle Spiele hinweg (ohne verified)."""
         return f"{self.provider}:{self.region}:{self.server_id or self.server}:{self.char_id}"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -39,8 +40,10 @@ class CharacterRef:
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "CharacterRef":
-        return cls(**{k: d.get(k, "") for k in (
+        ref = cls(**{k: d.get(k, "") for k in (
             "provider", "char_id", "server", "server_id", "region")})
+        ref.verified = bool(d.get("verified", False))
+        return ref
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -204,6 +207,7 @@ class BaseProvider:
     name: str = ""         # Anzeigename, z. B. "Aion 2"
     needs_server: bool = True
     needs_faction: bool = False
+    supports_verification: bool = False  # Besitz-Nachweis per Titel möglich?
 
     def __init__(self, http) -> None:
         self.http = http
@@ -221,3 +225,8 @@ class BaseProvider:
     # Optional von Providern überschreibbar (z. B. Server-Autocomplete)
     async def servers(self, *, region: str = "eu") -> List[str]:
         return []
+
+    async def current_title_id(self, ref: CharacterRef) -> Optional[int]:
+        """Liest FRISCH (ohne Cache) die aktuell angezeigte Titel-ID – für den
+        Besitz-Nachweis. None, wenn kein Titel/nicht unterstützt."""
+        return None

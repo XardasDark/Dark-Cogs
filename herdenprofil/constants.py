@@ -68,6 +68,19 @@ GRADE_COLORS: Dict[str, str] = {
 }
 GRADE_FALLBACK = "#9aa4b2"
 
+# ─────────────────────────────────────────────────────────────────────────────
+# BESITZ-VERIFIKATION (Aion 2)
+# Frühe Hauptstory-Titel, die praktisch jeder Charakter erhält. Für den Nachweis
+# muss der Spieler einen davon ausrüsten (einen anderen als den aktuell getragenen).
+# IDs decken sich mit dem Titel-Katalog (titleId im Charakter-Profil).
+# ─────────────────────────────────────────────────────────────────────────────
+AION_STARTER_TITLES: Dict[int, str] = {
+    11010001: "Himmelsbekleidet",
+    11010002: "Illusionserkenner",
+    11010003: "Enthüller der Illusion",
+    11010004: "Der die Urquelle berührt",
+}
+
 
 def grade_color(grade: str) -> str:
     """Hex-Farbe für einen (lokalisierten oder englischen) Grade-Slug."""

@@ -62,6 +62,7 @@ class Aion2Provider(BaseProvider):
     name = "Aion 2"
     needs_server = True
     needs_faction = False  # Fraktion ergibt sich aus dem Server
+    supports_verification = True  # Besitz-Nachweis über den angezeigten Titel
 
     def __init__(self, http, *, region: str = "eu", locale: str = "de-DE") -> None:
         super().__init__(http)
@@ -92,6 +93,16 @@ class Aion2Provider(BaseProvider):
 
     async def servers(self, *, region: str = "eu") -> List[str]:
         return [s.get("serverName", "") for s in await self._server_list() if s.get("serverName")]
+
+    async def current_title_id(self, ref: CharacterRef) -> Optional[int]:
+        """Liest die aktuell angezeigte Titel-ID FRISCH (use_etag=False), damit
+        eine soeben vorgenommene Titeländerung sofort erkannt wird."""
+        params = dict(self._common_params())
+        params.update({"serverId": ref.server_id or "", "characterId": ref.char_id})
+        info = await self.http.get_json(
+            f"{_ORIGIN}/api/character/info", params=params, use_etag=False)
+        tid = ((info or {}).get("profile", {}) or {}).get("titleId")
+        return _int(tid) if tid is not None else None
 
     # ── Klassen-Katalog (engl. Anzeigetext → lokalisierter Name) ──────────────
     async def _class_map(self) -> Dict[str, str]:

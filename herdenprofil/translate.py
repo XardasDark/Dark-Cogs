@@ -95,6 +95,11 @@ class ShugoTranslator:
             return entry.get("name")
         return entry if isinstance(entry, str) else None
 
+    async def title_name(self, title_id: int) -> Optional[str]:
+        """Lokalisierter Titelname (lädt den Katalog bei Bedarf)."""
+        await self._ensure_catalogs()
+        return self._title(title_id)
+
     # ── öffentliche API ───────────────────────────────────────────────────────
     async def localize(self, char: GameCharacter) -> None:
         """Übersetzt Namen eines Charakters in-place (best effort).

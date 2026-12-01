@@ -46,6 +46,8 @@ class Store:
             enabled_providers=["aion2"],
             aion_region="eu",
             aion_locale="de-DE",
+            # Besitz-Verifikation beim Verknüpfen verlangen?
+            verification=True,
             # Auto-Leaderboards: {provider_key: {channel_id, interval_minutes,
             #                     sort, message_id, last_posted}}
             leaderboards={},
@@ -125,6 +127,20 @@ class Store:
         if removed:
             await self._touch(member)
         return removed
+
+    async def mark_verified(self, member: discord.Member, provider: str, char_id: str) -> None:
+        """Setzt das verified-Flag einer bereits verknüpften Referenz."""
+        async with self.config.member(member).characters() as chars:
+            for r in chars:
+                if r.get("provider") == provider and r.get("char_id") == char_id:
+                    r["verified"] = True
+        await self._touch(member)
+
+    async def verification_required(self, guild: discord.Guild) -> bool:
+        return await self.config.guild(guild).verification()
+
+    async def set_verification(self, guild: discord.Guild, enabled: bool) -> None:
+        await self.config.guild(guild).verification.set(enabled)
 
     # ── Charakter-Snapshots (Cache) ────────────────────────────────────────────
     async def get_snapshot(self, ref: CharacterRef) -> Optional[GameCharacter]:

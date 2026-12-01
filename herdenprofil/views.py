@@ -91,6 +91,14 @@ class AddCharModal(discord.ui.Modal, title="Charakter hinzufügen"):
         except Exception as exc:  # noqa: BLE001
             await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"), ephemeral=True)
             return
+
+        # Besitz-Verifikation verlangen (falls aktiviert)?
+        view = await cog._make_verify_view(
+            self.wizard.guild, self.wizard.member, self.game_key, char, wizard=self.wizard)
+        if view is not None:
+            await interaction.followup.send(content=view.prompt_text(), view=view, ephemeral=True)
+            return
+
         added = await cog.store.add_character(self.wizard.member, char.ref)
         prefix = "Verknüpft" if added else "Bereits verknüpft – aktualisiert"
         file = await cog._render_file(char)
@@ -202,10 +210,11 @@ class ProfileWizardView(discord.ui.View):
         if self.chars:
             lines = []
             for r, char in self.chars:
+                mark = " ✅" if getattr(r, "verified", False) else ""
                 if char is not None and char.name:
-                    lines.append(f"• **{char.name}** · {char.server or ''} ({r.provider})")
+                    lines.append(f"• **{char.name}** · {char.server or ''} ({r.provider}){mark}")
                 else:
-                    lines.append(f"• `{r.char_id[:10]}…` ({r.provider})")
+                    lines.append(f"• `{r.char_id[:10]}…` ({r.provider}){mark}")
             e.add_field(name="Charaktere", value="\n".join(lines), inline=False)
         else:
             e.add_field(name="Charaktere", value="— noch keine verknüpft —", inline=False)
@@ -312,3 +321,78 @@ class OwnCharView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return interaction.user.id == self.member.id
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Besitz-Verifikation (Titel-Nachweis)
+# ─────────────────────────────────────────────────────────────────────────────
+class VerifyTitleView(discord.ui.View):
+    def __init__(self, cog, member: discord.Member, char: GameCharacter, game_key: str,
+                 starter_names: dict, *, wizard: Optional["ProfileWizardView"] = None) -> None:
+        super().__init__(timeout=900)
+        self.cog = cog
+        self.member = member
+        self.char = char
+        self.game_key = game_key
+        self.starter_names = starter_names   # {title_id: name}
+        self.wizard = wizard
+        disp = next((t for t in char.titles if t.displayed), None)
+        self.old_title_id = disp.title_id if disp and disp.title_id else 0
+
+    def prompt_text(self) -> str:
+        opts = ", ".join(f"**{name}**" for tid, name in self.starter_names.items()
+                         if tid != self.old_title_id)
+        return (f"🔐 **Besitz-Verifikation für {self.char.name}**\n"
+                f"Um zu bestätigen, dass dir der Charakter gehört, rüste im Spiel "
+                f"**einen dieser früh erhältlichen Titel** aus (einen, den du gerade nicht trägst) "
+                f"und klick dann **Verifizieren**:\n{opts}\n"
+                f"_Danach kannst du den Titel wieder zurückstellen. Die Spiel-API kann 1–2 Min brauchen._")
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.member.id:
+            await interaction.response.send_message("Das ist nicht dein Dialog.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Verifizieren", emoji="✅", style=discord.ButtonStyle.success)
+    async def btn_verify(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.defer()
+        provider = await self.cog._get_provider(self.member.guild, self.game_key)
+        if provider is None:
+            await interaction.followup.send(embed=E.err("Spiel nicht aktiviert."), ephemeral=True)
+            return
+        try:
+            new_id = await provider.current_title_id(self.char.ref)
+        except Exception as exc:  # noqa: BLE001
+            await interaction.followup.send(embed=E.err(f"Prüfung fehlgeschlagen: {exc}"), ephemeral=True)
+            return
+        new_id = new_id or 0
+        if new_id not in self.starter_names or new_id == self.old_title_id:
+            await interaction.followup.send(embed=E.err(
+                "Noch nicht erkannt. Rüste **einen der genannten Titel** aus (einen anderen als vorher) "
+                "und versuch es gleich nochmal – die API braucht evtl. 1–2 Minuten."), ephemeral=True)
+            return
+        # Erfolg: verknüpfen (verifiziert).
+        self.char.ref.verified = True
+        await self.cog.store.add_character(self.member, self.char.ref)
+        await self.cog.store.mark_verified(self.member, self.char.ref.provider, self.char.ref.char_id)
+        for item in self.children:
+            item.disabled = True
+        try:
+            await interaction.edit_original_response(
+                content=f"✅ **{self.char.name}** verifiziert & mit deinem Profil verknüpft.", view=self)
+        except Exception:  # noqa: BLE001
+            pass
+        file = await self.cog._render_file(self.char)
+        if file is not None:
+            await interaction.followup.send(file=file, ephemeral=True)
+        if self.wizard is not None:
+            await self.wizard.refresh()
+        self.stop()
+
+    @discord.ui.button(label="Abbrechen", style=discord.ButtonStyle.secondary)
+    async def btn_cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        for item in self.children:
+            item.disabled = True
+        await interaction.response.edit_message(content="Verknüpfung abgebrochen.", view=self)
+        self.stop()

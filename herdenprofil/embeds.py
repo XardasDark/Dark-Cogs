@@ -48,7 +48,8 @@ def leaderboard(game_name: str, rows, sort_label: str, self_id: int) -> discord.
 
 # ── Server-Profil ─────────────────────────────────────────────────────────────
 def server_profile(member: discord.Member, data: Dict[str, Any],
-                   characters: List[GameCharacter]) -> discord.Embed:
+                   characters: List) -> discord.Embed:
+    """`characters` = Liste[(GameCharacter, verified: bool)]."""
     embed = discord.Embed(
         title=f"Herdenprofil – {member.display_name}",
         color=C.COLOR_BRAND,
@@ -62,7 +63,7 @@ def server_profile(member: discord.Member, data: Dict[str, Any],
 
     if characters:
         lines = []
-        for ch in characters:
+        for ch, verified in characters:
             bits = [f"**{ch.name or '?'}**"]
             if ch.char_class:
                 bits.append(ch.char_class)
@@ -70,11 +71,13 @@ def server_profile(member: discord.Member, data: Dict[str, Any],
                 bits.append(ch.server)
             meta = " · ".join(bits)
             cp = f" · CP {ch.combat_power:,}".replace(",", ".") if ch.combat_power else ""
-            lines.append(f"• {meta}{cp}")
+            mark = " ✅" if verified else ""
+            lines.append(f"• {meta}{cp}{mark}")
         embed.add_field(name="Charaktere", value="\n".join(lines), inline=False)
     else:
         embed.add_field(name="Charaktere", value="— noch keine verknüpft —", inline=False)
 
+    embed.set_footer(text="✅ = Besitz verifiziert")
     return embed
 
 

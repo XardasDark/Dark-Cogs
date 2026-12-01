@@ -46,7 +46,7 @@ from .providers.base import BaseProvider, CharacterRef, GameCharacter
 from .scheduler import RefreshScheduler
 from .storage import Store
 from .translate import ShugoTranslator
-from .views import OwnCharView, ProfileWizardView
+from .views import OwnCharView, ProfileWizardView, VerifyTitleView
 
 log = logging.getLogger("red.dark-cogs.herdenprofil")
 
@@ -164,6 +164,31 @@ class Herdenprofil(commands.Cog):
         else:
             await ctx.send(embed=E.character_fallback(char))
 
+    async def _starter_title_names(self, guild: discord.Guild) -> Dict[int, str]:
+        """Lokalisierte Namen der Starter-Titel (für die Besitz-Verifikation)."""
+        _region, locale = await self.store.aion_region_locale(guild)
+        tr = self._get_translator(locale)
+        out: Dict[int, str] = {}
+        for tid, fallback in C.AION_STARTER_TITLES.items():
+            try:
+                name = await tr.title_name(tid)
+            except Exception:  # noqa: BLE001
+                name = None
+            out[tid] = name or fallback
+        return out
+
+    async def _make_verify_view(self, guild: discord.Guild, member: discord.Member,
+                                game_key: str, char: GameCharacter, *, wizard=None):
+        """Erzeugt die Verifizierungs-View, falls Verifikation verlangt wird und
+        der Provider sie unterstützt – sonst None (→ direkt verknüpfen)."""
+        if not await self.store.verification_required(guild):
+            return None
+        provider = await self._get_provider(guild, game_key)
+        if provider is None or not getattr(provider, "supports_verification", False):
+            return None
+        starter = await self._starter_title_names(guild)
+        return VerifyTitleView(self, member, char, game_key, starter, wizard=wizard)
+
     async def _char_from_ref(self, guild: discord.Guild, ref: CharacterRef) -> GameCharacter:
         """Lädt einen verknüpften Charakter: Snapshot bevorzugt, sonst frisch."""
         snap = await self.store.get_snapshot(ref)
@@ -248,12 +273,12 @@ class Herdenprofil(commands.Cog):
         member = member or ctx.author
         data = await self.store.profile(member)
         refs = await self.store.list_characters(member)
-        chars: List[GameCharacter] = []
+        entries = []
         for ref in refs:
             snap = await self.store.get_snapshot(ref)
             if snap is not None:
-                chars.append(snap)
-        await ctx.send(embed=E.server_profile(member, data, chars))
+                entries.append((snap, ref.verified))
+        await ctx.send(embed=E.server_profile(member, data, entries))
 
     @profil.command(name="bearbeiten")
     async def profil_bearbeiten(self, ctx: commands.Context) -> None:
@@ -298,7 +323,14 @@ class Herdenprofil(commands.Cog):
                 log.exception("verknüpfen fehlgeschlagen")
                 await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
                 return
-            added = await self.store.add_character(ctx.author, char.ref)
+
+        # Besitz-Verifikation verlangen (falls aktiviert)?
+        view = await self._make_verify_view(ctx.guild, ctx.author, key, char)
+        if view is not None:
+            await ctx.send(content=view.prompt_text(), view=view, ephemeral=bool(ctx.interaction))
+            return
+
+        added = await self.store.add_character(ctx.author, char.ref)
         prefix = "Verknüpft" if added else "Bereits verknüpft – aktualisiert"
         await ctx.send(embed=E.ok(f"{prefix}: **{char.name}** ({char.server})."))
         await self._send_card(ctx, char)
@@ -568,6 +600,8 @@ class Herdenprofil(commands.Cog):
         embed.add_field(name="Aion Region/Sprache",
                         value=f"{s.get('aion_region')} / {s.get('aion_locale')}", inline=True)
         embed.add_field(name="Verknüpfte Charaktere (gesamt)", value=str(len(refs)), inline=True)
+        embed.add_field(name="Besitz-Verifikation",
+                        value="✅ erforderlich" if s.get("verification", True) else "aus", inline=True)
         embed.add_field(name="Bildkarte (Pillow)",
                         value="✅ verfügbar" if cards.pillow_available() else "❌ fehlt (Fallback-Embed)",
                         inline=True)
@@ -608,6 +642,17 @@ class Herdenprofil(commands.Cog):
         enabled = status.strip().lower() in ("an", "on", "true", "1", "ja")
         result = await self.store.set_provider_enabled(ctx.guild, key, enabled)
         await ctx.send(embed=E.ok(f"Aktive Spiele: {', '.join(result) or '—'}"))
+
+    @admin.command(name="verifikation")
+    @app_commands.describe(status="an oder aus")
+    async def admin_verifikation(self, ctx: commands.Context, status: str) -> None:
+        """Besitz-Verifikation beim Verknüpfen verlangen (an/aus)."""
+        enabled = status.strip().lower() in ("an", "on", "true", "1", "ja")
+        await self.store.set_verification(ctx.guild, enabled)
+        await ctx.send(embed=E.ok(
+            "Besitz-Verifikation ist jetzt **aktiviert** – Charaktere müssen per Titel-Nachweis "
+            "bestätigt werden." if enabled else
+            "Besitz-Verifikation ist jetzt **deaktiviert** – Charaktere werden ohne Nachweis verknüpft."))
 
     @admin.command(name="autoboard")
     @app_commands.describe(channel="Ziel-Channel für das automatische Leaderboard",
