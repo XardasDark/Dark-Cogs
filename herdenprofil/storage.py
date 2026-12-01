@@ -1,0 +1,162 @@
+"""
+storage.py – Persistenz-Schicht über Reds Config
+
+Datenebenen:
+
+  Guild-Einstellungen (register_guild):
+      refresh_hours      – Hintergrund-Aktualisierung je Charakter
+      enabled_providers  – Liste aktiver Spiel-Keys (z. B. ["aion2"])
+      aion_region        – Aion-Shard (Default "eu")
+      aion_locale        – Aion-Sprache (Default "en-US")
+
+  Server-Profil, pro Mitglied (register_member) – das "Herdenprofil":
+      birthday           – "TT.MM" oder "TT.MM.JJJJ" (frei editierbar)
+      games              – Liste gespielter Spiele (frei)
+      characters         – Liste verknüpfter Charakter-Referenzen (ref-dicts)
+      created_at / updated_at
+
+  Charakter-Snapshots (Custom-Group CHAR_GROUP, global/spielweit):
+      key = CharacterRef.key()  →  GameCharacter.to_dict()
+      Mehrere Mitglieder können denselben Snapshot teilen; der Scheduler
+      aktualisiert jeden Snapshot nur einmal.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+import discord
+
+from . import constants as C
+from .providers.base import CharacterRef, GameCharacter
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Store:
+    """Dünne async-Zugriffsschicht auf Reds Config."""
+
+    def __init__(self, config) -> None:
+        self.config = config
+        self.config.register_guild(
+            refresh_hours=C.DEFAULT_REFRESH_HOURS,
+            enabled_providers=["aion2"],
+            aion_region="eu",
+            aion_locale="de-DE",
+        )
+        self.config.register_member(
+            birthday=None,
+            games=[],
+            characters=[],
+            created_at=None,
+            updated_at=None,
+        )
+        self.config.init_custom(C.CHAR_GROUP, 1)
+        self.config.register_custom(C.CHAR_GROUP, data={})
+        self.config.init_custom(C.TRANSLATE_GROUP, 1)
+        self.config.register_custom(C.TRANSLATE_GROUP, name=None)
+
+    # ── Guild-Einstellungen ───────────────────────────────────────────────────
+    async def settings(self, guild: discord.Guild) -> Dict[str, Any]:
+        return await self.config.guild(guild).all()
+
+    async def set_refresh_hours(self, guild: discord.Guild, hours: int) -> None:
+        await self.config.guild(guild).refresh_hours.set(max(C.MIN_REFRESH_HOURS, int(hours)))
+
+    async def set_provider_enabled(self, guild: discord.Guild, key: str, enabled: bool) -> List[str]:
+        async with self.config.guild(guild).enabled_providers() as providers:
+            if enabled and key not in providers:
+                providers.append(key)
+            elif not enabled and key in providers:
+                providers.remove(key)
+            return list(providers)
+
+    async def aion_region_locale(self, guild: discord.Guild) -> Tuple[str, str]:
+        data = await self.config.guild(guild).all()
+        return data.get("aion_region", "eu"), data.get("aion_locale", "de-DE")
+
+    async def set_aion_locale(self, guild: discord.Guild, locale: str) -> None:
+        await self.config.guild(guild).aion_locale.set(locale)
+
+    # ── Server-Profil (pro Mitglied) ──────────────────────────────────────────
+    async def profile(self, member: discord.Member) -> Dict[str, Any]:
+        return await self.config.member(member).all()
+
+    async def _touch(self, member: discord.Member) -> None:
+        async with self.config.member(member).all() as data:
+            if not data.get("created_at"):
+                data["created_at"] = _now_iso()
+            data["updated_at"] = _now_iso()
+
+    async def set_birthday(self, member: discord.Member, value: Optional[str]) -> None:
+        await self.config.member(member).birthday.set(value)
+        await self._touch(member)
+
+    async def set_games(self, member: discord.Member, games: List[str]) -> None:
+        await self.config.member(member).games.set(games)
+        await self._touch(member)
+
+    async def list_characters(self, member: discord.Member) -> List[CharacterRef]:
+        raw = await self.config.member(member).characters()
+        return [CharacterRef.from_dict(r) for r in raw]
+
+    async def add_character(self, member: discord.Member, ref: CharacterRef) -> bool:
+        """Verknüpft einen Charakter. Gibt False zurück, wenn bereits verknüpft."""
+        async with self.config.member(member).characters() as chars:
+            if any(r.get("provider") == ref.provider and r.get("char_id") == ref.char_id
+                   for r in chars):
+                return False
+            chars.append(ref.to_dict())
+        await self._touch(member)
+        return True
+
+    async def remove_character(self, member: discord.Member, provider: str, char_id: str) -> bool:
+        async with self.config.member(member).characters() as chars:
+            before = len(chars)
+            chars[:] = [r for r in chars
+                        if not (r.get("provider") == provider and r.get("char_id") == char_id)]
+            removed = len(chars) < before
+        if removed:
+            await self._touch(member)
+        return removed
+
+    # ── Charakter-Snapshots (Cache) ────────────────────────────────────────────
+    async def get_snapshot(self, ref: CharacterRef) -> Optional[GameCharacter]:
+        data = await self.config.custom(C.CHAR_GROUP, ref.key()).data()
+        if not data:
+            return None
+        return GameCharacter.from_dict(data)
+
+    async def save_snapshot(self, char: GameCharacter) -> None:
+        await self.config.custom(C.CHAR_GROUP, char.ref.key()).data.set(char.to_dict())
+
+    async def delete_snapshot(self, ref: CharacterRef) -> None:
+        await self.config.custom(C.CHAR_GROUP, ref.key()).clear()
+
+    async def all_snapshots(self) -> Dict[str, Dict[str, Any]]:
+        return await self.config.custom(C.CHAR_GROUP).all()
+
+    # ── Übersetzungs-Cache (ID → deutscher Name) ──────────────────────────────
+    async def get_translation(self, key: str) -> Optional[str]:
+        return await self.config.custom(C.TRANSLATE_GROUP, key).name()
+
+    async def set_translation(self, key: str, name: str) -> None:
+        await self.config.custom(C.TRANSLATE_GROUP, key).name.set(name)
+
+    # ── Scheduler-Hilfen ──────────────────────────────────────────────────────
+    async def all_linked_refs(self) -> List[CharacterRef]:
+        """Alle über alle Gilden/Mitglieder verknüpften Charaktere (dedupliziert)."""
+        seen: Dict[str, CharacterRef] = {}
+        all_members = await self.config.all_members()
+        for _guild_id, members in all_members.items():
+            for _user_id, mdata in members.items():
+                for r in mdata.get("characters", []) or []:
+                    ref = CharacterRef.from_dict(r)
+                    seen[ref.key()] = ref
+        return list(seen.values())
+
+    async def enabled_providers(self, guild: discord.Guild) -> List[str]:
+        return await self.config.guild(guild).enabled_providers()

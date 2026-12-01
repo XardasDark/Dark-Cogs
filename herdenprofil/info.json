@@ -1,0 +1,25 @@
+{
+    "name": "Herdenprofil",
+    "short": "Server- und Charakterprofile für Gildenmitglieder: Discord-Profil mit Spiele-Chars verknüpfen und als Bildkarte anzeigen.",
+    "description": "Jedes Mitglied pflegt ein Server-Profil (Discord-Name, Geburtstag, gespielte Spiele) und verknüpft daraus seine Spielcharaktere. Der Cog zieht die Charakterdaten (Level, Combat Power, Ausrüstung, Titel, Pet, Flügel) aus der öffentlichen Spiel-API, aktualisiert sie regelmäßig im Hintergrund und rendert sie als Bildkarte. Erstes Spiel: Aion 2 (EU). Weitere Spiele (WoW, FFXIV) folgen über austauschbare Provider.",
+    "end_user_data_statement": "Dieser Cog speichert pro Mitglied die Discord-User-ID sowie selbst angegebene Profildaten (Geburtstag, gespielte Spiele) und die Referenzen verknüpfter Spielcharaktere (Spiel, Servername, Charaktername/-ID). Zu jedem verknüpften Charakter werden öffentlich abrufbare Spieldaten (Level, Klasse, Ausrüstung, Titel u. a.) zwischengespeichert. Alle Daten werden entfernt, wenn das Profil bzw. die Charakterverknüpfung gelöscht wird oder der Red-Datenlöschbefehl ausgeführt wird.",
+    "install_msg": "Danke für die Installation von Herdenprofil! 🐄 Mitglieder starten mit `/profil char hinzufügen`, Admins konfigurieren über `/herdenprofil`. Hilfe: `[p]help Herdenprofil`.",
+    "author": [
+        "XardasDark"
+    ],
+    "required_cogs": {},
+    "requirements": [
+        "Pillow"
+    ],
+    "tags": [
+        "profile",
+        "character",
+        "aion",
+        "guild",
+        "mmo"
+    ],
+    "min_bot_version": "3.5.0",
+    "hidden": false,
+    "disabled": false,
+    "type": "COG"
+}
