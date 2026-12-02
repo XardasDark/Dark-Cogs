@@ -70,15 +70,17 @@ GRADE_FALLBACK = "#9aa4b2"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # BESITZ-VERIFIKATION (Aion 2)
-# Frühe Hauptstory-Titel, die praktisch jeder Charakter erhält. Für den Nachweis
-# muss der Spieler einen davon ausrüsten (einen anderen als den aktuell getragenen).
-# IDs decken sich mit dem Titel-Katalog (titleId im Charakter-Profil).
+# Feste Auswahl-Titel mit ihren ECHTEN API-Titel-IDs (direkt aus der Aion-API
+# ausgelesen – stabil, unabhängig von Namen/Lokalisierung). Für den Nachweis muss
+# der Spieler EINEN davon NEU ausrüsten (angezeigter Titel ODER Stat-Slot), den er
+# vorher nicht trug. Verifiziert, wenn genau eine dieser IDs neu dazukommt.
 # ─────────────────────────────────────────────────────────────────────────────
-AION_STARTER_TITLES: Dict[int, str] = {
-    11010001: "Himmelsbekleidet",
-    11010002: "Illusionserkenner",
-    11010003: "Enthüller der Illusion",
-    11010004: "Der die Urquelle berührt",
+AION_VERIFY_TITLES: Dict[int, str] = {
+    23010005: "Verräter und Überlebender",
+    21010001: "Vom Wind umhüllt",
+    23010014: "Einer für alle",
+    23010022: "Gezähmt",
+    21020002: "Sicher und wohlauf",
 }
 
 

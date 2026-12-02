@@ -236,6 +236,10 @@ class BaseProvider:
         """Volldetails eines Items (Werte/Steine/Set) als normalisiertes Dict."""
         return {}
 
+    async def equipped_title_ids(self, ref: CharacterRef) -> set:
+        """Frischer Satz aller ausgerüsteten Titel-IDs (für den Besitz-Nachweis)."""
+        return set()
+
     def profile_url(self, char: "GameCharacter", *, locale: str = "de-DE") -> Optional[str]:
         """Externe Profil-Seite (z. B. shugo.gg) für „mehr Infos". None = keine."""
         return None

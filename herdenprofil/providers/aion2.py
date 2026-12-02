@@ -148,14 +148,31 @@ class Aion2Provider(BaseProvider):
                 f"{self.region}-{server}/{urllib.parse.quote(name)}")
 
     async def current_title_id(self, ref: CharacterRef) -> Optional[int]:
-        """Liest die aktuell angezeigte Titel-ID FRISCH (use_etag=False), damit
-        eine soeben vorgenommene Titeländerung sofort erkannt wird."""
+        """Liest die aktuell angezeigte Titel-ID FRISCH (use_etag=False)."""
         params = dict(self._common_params())
         params.update({"serverId": ref.server_id or "", "characterId": ref.char_id})
         info = await self.http.get_json(
             f"{_ORIGIN}/api/character/info", params=params, use_etag=False)
         tid = ((info or {}).get("profile", {}) or {}).get("titleId")
         return _int(tid) if tid is not None else None
+
+    async def equipped_title_ids(self, ref: CharacterRef) -> set:
+        """FRISCHER Satz ALLER ausgerüsteten Titel-IDs: angezeigter Titel
+        (profile.titleId) + die Stat-Titel (title.titleList). Für den Besitz-
+        Nachweis über 'hat sich ein Titel geändert?'."""
+        params = dict(self._common_params())
+        params.update({"serverId": ref.server_id or "", "characterId": ref.char_id})
+        info = await self.http.get_json(
+            f"{_ORIGIN}/api/character/info", params=params, use_etag=False)
+        ids = set()
+        tid = _int(((info or {}).get("profile", {}) or {}).get("titleId"))
+        if tid:
+            ids.add(tid)
+        for t in (info or {}).get("title", {}).get("titleList", []) or []:
+            i = _int(t.get("id"))
+            if i:
+                ids.add(i)
+        return ids
 
     # ── Klassen-Katalog (engl. Anzeigetext → lokalisierter Name) ──────────────
     async def _class_map(self) -> Dict[str, str]:

@@ -265,19 +265,6 @@ class Herdenprofil(commands.Cog):
             embed.set_footer(text=f"Seelenbindungsrate {sb}%")
         return embed
 
-    async def _starter_title_names(self, guild: discord.Guild) -> Dict[int, str]:
-        """Lokalisierte Namen der Starter-Titel (für die Besitz-Verifikation)."""
-        _region, locale = await self.store.aion_region_locale(guild)
-        tr = self._get_translator(locale)
-        out: Dict[int, str] = {}
-        for tid, fallback in C.AION_STARTER_TITLES.items():
-            try:
-                name = await tr.title_name(tid)
-            except Exception:  # noqa: BLE001
-                name = None
-            out[tid] = name or fallback
-        return out
-
     async def _make_verify_view(self, guild: discord.Guild, member: discord.Member,
                                 game_key: str, char: GameCharacter, *, wizard=None):
         """Erzeugt die Verifizierungs-View, falls Verifikation verlangt wird und
@@ -287,8 +274,14 @@ class Herdenprofil(commands.Cog):
         provider = await self._get_provider(guild, game_key)
         if provider is None or not getattr(provider, "supports_verification", False):
             return None
-        starter = await self._starter_title_names(guild)
-        return VerifyTitleView(self, member, char, game_key, starter, wizard=wizard)
+        # Baseline: aktuell ausgerüstete Titel-IDs (frisch), gegen die wir die
+        # spätere Änderung prüfen.
+        try:
+            baseline = await provider.equipped_title_ids(char.ref)
+        except Exception:  # noqa: BLE001
+            baseline = {t.title_id for t in char.titles if t.title_id}
+        return VerifyTitleView(self, member, char, game_key, baseline,
+                               dict(C.AION_VERIFY_TITLES), wizard=wizard)
 
     async def _char_from_ref(self, guild: discord.Guild, ref: CharacterRef) -> GameCharacter:
         """Lädt einen verknüpften Charakter: Snapshot bevorzugt, sonst frisch."""

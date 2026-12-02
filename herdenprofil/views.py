@@ -390,25 +390,27 @@ class ItemDetailView(discord.ui.View):
 # ─────────────────────────────────────────────────────────────────────────────
 class VerifyTitleView(discord.ui.View):
     def __init__(self, cog, member: discord.Member, char: GameCharacter, game_key: str,
-                 starter_names: dict, *, wizard: Optional["ProfileWizardView"] = None) -> None:
-        super().__init__(timeout=900)
+                 baseline_ids: set, verify_titles: dict, *,
+                 wizard: Optional["ProfileWizardView"] = None) -> None:
+        super().__init__(timeout=1800)
         self.cog = cog
         self.member = member
         self.char = char
         self.game_key = game_key
-        self.starter_names = starter_names   # {title_id: name}
+        self.baseline_ids = set(baseline_ids or set())   # ausgerüstete Titel zum Start
+        self.verify_titles = verify_titles               # {echte API-id: Name}
         self.wizard = wizard
-        disp = next((t for t in char.titles if t.displayed), None)
-        self.old_title_id = disp.title_id if disp and disp.title_id else 0
 
     def prompt_text(self) -> str:
-        opts = ", ".join(f"**{name}**" for tid, name in self.starter_names.items()
-                         if tid != self.old_title_id)
+        opts = ", ".join(f"**{n}**" for n in self.verify_titles.values())
         return (f"🔐 **Besitz-Verifikation für {self.char.name}**\n"
-                f"Um zu bestätigen, dass dir der Charakter gehört, rüste im Spiel "
-                f"**einen dieser früh erhältlichen Titel** aus (einen, den du gerade nicht trägst) "
-                f"und klick dann **Verifizieren**:\n{opts}\n"
-                f"_Danach kannst du den Titel wieder zurückstellen. Die Spiel-API kann 1–2 Min brauchen._")
+                f"So bestätigst du, dass dir der Charakter gehört:\n"
+                f"1️⃣ Rüste im Spiel **einen dieser Titel NEU aus** (einen, den du gerade nicht trägst) "
+                f"– egal ob als angezeigter Titel **oder** in einem Stat-Titel-Slot:\n{opts}\n"
+                f"2️⃣ Falls die Änderung nicht erkannt wird, **logg dich kurz aus** – die Web-API "
+                f"übernimmt Titelwechsel teils erst dann (1–2 Min).\n"
+                f"3️⃣ Klick **Verifizieren** (mehrfach versuchbar). Danach kannst du den Titel "
+                f"wieder zurückstellen.")
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.member.id:
@@ -424,15 +426,19 @@ class VerifyTitleView(discord.ui.View):
             await interaction.followup.send(embed=E.err("Spiel nicht aktiviert."), ephemeral=True)
             return
         try:
-            new_id = await provider.current_title_id(self.char.ref)
+            new_ids = await provider.equipped_title_ids(self.char.ref)
         except Exception as exc:  # noqa: BLE001
             await interaction.followup.send(embed=E.err(f"Prüfung fehlgeschlagen: {exc}"), ephemeral=True)
             return
-        new_id = new_id or 0
-        if new_id not in self.starter_names or new_id == self.old_title_id:
+        # Verifiziert, sobald ein NEU dazugekommener Titel EINER DER ZUGELASSENEN
+        # Verifikations-Titel ist – beweist Kontrolle über den Account und
+        # verhindert zufälliges Claimen (Titel muss aus der festen Auswahl stammen).
+        added = new_ids - self.baseline_ids
+        if not (added & set(self.verify_titles)):
             await interaction.followup.send(embed=E.err(
-                "Noch nicht erkannt. Rüste **einen der genannten Titel** aus (einen anderen als vorher) "
-                "und versuch es gleich nochmal – die API braucht evtl. 1–2 Minuten."), ephemeral=True)
+                "Noch nicht erkannt. Rüste **einen der genannten Titel NEU aus** (einen, den du "
+                "vorher nicht getragen hast). Falls du es schon getan hast: einmal **ausloggen** "
+                "(1–2 Min warten), dann erneut **Verifizieren**."), ephemeral=True)
             return
         # Erfolg: verknüpfen (verifiziert).
         self.char.ref.verified = True
