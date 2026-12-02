@@ -400,26 +400,30 @@ class Herdenprofil(commands.Cog):
     @app_commands.autocomplete(spiel=_provider_autocomplete, server=_server_autocomplete)
     async def profil_verknuepfen(self, ctx: commands.Context, spiel: str, name: str, *, server: str) -> None:
         """Charakter suchen & mit deinem Profil verknüpfen."""
+        # Gesamter Befehl privat (ephemeral), damit die Verifizierungs-Meldung
+        # nicht im Chat für alle sichtbar ist. WICHTIG: ephemeral gleich beim
+        # Defer setzen – ctx.typing() würde öffentlich defern.
+        await ctx.defer(ephemeral=True)
         key = self._normalize_provider_key(spiel)
         if key is None:
-            await ctx.send(embed=E.err(f"Unbekanntes Spiel. Verfügbar: {', '.join(provider_choices())}"))
+            await ctx.send(embed=E.err(
+                f"Unbekanntes Spiel. Verfügbar: {', '.join(provider_choices())}"), ephemeral=True)
             return
-        async with ctx.typing():
-            try:
-                char = await self._resolve_and_fetch(ctx.guild, key, name, server, force=True)
-            except RateLimitError:
-                await ctx.send(embed=E.err("Die Spiel-API drosselt gerade. Bitte kurz später erneut."))
-                return
-            except ValueError as exc:
-                await ctx.send(embed=E.err(str(exc)))
-                return
-            except Exception as exc:  # noqa: BLE001
-                log.exception("verknüpfen fehlgeschlagen")
-                await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
-                return
+        try:
+            char = await self._resolve_and_fetch(ctx.guild, key, name, server, force=True)
+        except RateLimitError:
+            await ctx.send(embed=E.err("Die Spiel-API drosselt gerade. Bitte kurz später erneut."),
+                           ephemeral=True)
+            return
+        except ValueError as exc:
+            await ctx.send(embed=E.err(str(exc)), ephemeral=True)
+            return
+        except Exception as exc:  # noqa: BLE001
+            log.exception("verknüpfen fehlgeschlagen")
+            await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"), ephemeral=True)
+            return
 
-        # Besitz-Verifikation verlangen (falls aktiviert)? Meldung nur für den
-        # Nutzer sichtbar (ephemeral), damit andere Spieler sie nicht sehen.
+        # Besitz-Verifikation verlangen (falls aktiviert)?
         view = await self._make_verify_view(ctx.guild, ctx.author, key, char)
         if view is not None:
             await ctx.send(content=view.prompt_text(), view=view, ephemeral=True)
@@ -427,8 +431,8 @@ class Herdenprofil(commands.Cog):
 
         added = await self.store.add_character(ctx.author, char.ref)
         prefix = "Verknüpft" if added else "Bereits verknüpft – aktualisiert"
-        await ctx.send(embed=E.ok(f"{prefix}: **{char.name}** ({char.server})."))
-        await self._send_card(ctx, char)
+        await ctx.send(embed=E.ok(f"{prefix}: **{char.name}** ({char.server})."), ephemeral=True)
+        await ctx.send(ephemeral=True, **await self._card_message(char, ctx.guild))
 
     @profil.command(name="entfernen")
     @app_commands.describe(spiel="z. B. aion2", name="Charaktername")
