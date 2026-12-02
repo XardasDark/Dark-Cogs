@@ -101,11 +101,8 @@ class AddCharModal(discord.ui.Modal, title="Charakter hinzufügen"):
 
         added = await cog.store.add_character(self.wizard.member, char.ref)
         prefix = "Verknüpft" if added else "Bereits verknüpft – aktualisiert"
-        file = await cog._render_file(char)
-        if file is not None:
-            await interaction.followup.send(content=f"✅ {prefix}: **{char.name}**", file=file, ephemeral=True)
-        else:
-            await interaction.followup.send(embed=E.character_fallback(char), ephemeral=True)
+        await interaction.followup.send(
+            content=f"✅ {prefix}: **{char.name}**", ephemeral=True, **await cog._card_message(char))
         await self.wizard.refresh()
 
 
@@ -306,11 +303,7 @@ class OwnCharSelect(discord.ui.Select):
         except Exception as exc:  # noqa: BLE001
             await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
             return
-        file = await self.cog._render_file(char)
-        if file is not None:
-            await interaction.followup.send(file=file)
-        else:
-            await interaction.followup.send(embed=E.character_fallback(char))
+        await interaction.followup.send(**await self.cog._card_message(char))
 
 
 class OwnCharView(discord.ui.View):
@@ -321,6 +314,69 @@ class OwnCharView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return interaction.user.id == self.member.id
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Item-Details (Tooltip pro Item + Arcana-Detailkarte)
+# ─────────────────────────────────────────────────────────────────────────────
+class ItemDetailSelect(discord.ui.Select):
+    def __init__(self, cog, char: GameCharacter) -> None:
+        self.cog = cog
+        self.char = char
+        items = (list(char.equipment) + list(char.arcana))[:25]
+        self._by_slot = {it.slot_pos: it for it in items}
+        options = []
+        for it in items:
+            desc = f"+{it.enchant} · {it.grade}" if it.enchant else it.grade
+            options.append(discord.SelectOption(
+                label=(it.name or "?")[:100], description=(desc or None) and desc[:100],
+                value=str(it.slot_pos)))
+        super().__init__(placeholder="🔍 Item-Details ansehen …",
+                         min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        it = self._by_slot.get(int(self.values[0]))
+        if it is None:
+            await interaction.followup.send(embed=E.err("Item nicht gefunden."), ephemeral=True)
+            return
+        try:
+            detail = await self.cog._item_detail(interaction.guild, self.char.ref, it)
+            embed = await self.cog._item_detail_embed(interaction.guild, detail, it)
+        except Exception as exc:  # noqa: BLE001
+            await interaction.followup.send(embed=E.err(f"Details nicht abrufbar: {exc}"), ephemeral=True)
+            return
+        if it.icon:
+            embed.set_thumbnail(url=it.icon)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+class ArcanaDetailButton(discord.ui.Button):
+    def __init__(self, cog, char: GameCharacter) -> None:
+        super().__init__(label="Arcana-Details", emoji="🔮", style=discord.ButtonStyle.secondary)
+        self.cog = cog
+        self.char = char
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            buf = await self.cog._render_arcana_card(interaction.guild, self.char)
+        except Exception as exc:  # noqa: BLE001
+            await interaction.followup.send(embed=E.err(f"Fehler: {exc}"), ephemeral=True)
+            return
+        if buf is not None:
+            await interaction.followup.send(
+                file=discord.File(buf, filename="arcana.png"), ephemeral=True)
+        else:
+            await interaction.followup.send(embed=E.err("Rendering fehlgeschlagen."), ephemeral=True)
+
+
+class ItemDetailView(discord.ui.View):
+    def __init__(self, cog, char: GameCharacter) -> None:
+        super().__init__(timeout=600)
+        self.add_item(ItemDetailSelect(cog, char))
+        if char.arcana:
+            self.add_item(ArcanaDetailButton(cog, char))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -383,9 +439,7 @@ class VerifyTitleView(discord.ui.View):
                 content=f"✅ **{self.char.name}** verifiziert & mit deinem Profil verknüpft.", view=self)
         except Exception:  # noqa: BLE001
             pass
-        file = await self.cog._render_file(self.char)
-        if file is not None:
-            await interaction.followup.send(file=file, ephemeral=True)
+        await interaction.followup.send(ephemeral=True, **await self.cog._card_message(self.char))
         if self.wizard is not None:
             await self.wizard.refresh()
         self.stop()

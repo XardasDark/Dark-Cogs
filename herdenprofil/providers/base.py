@@ -230,3 +230,8 @@ class BaseProvider:
         """Liest FRISCH (ohne Cache) die aktuell angezeigte Titel-ID – für den
         Besitz-Nachweis. None, wenn kein Titel/nicht unterstützt."""
         return None
+
+    async def item_detail(self, ref: CharacterRef, item_id: int, enchant: int,
+                          slot_pos: int) -> Dict[str, Any]:
+        """Volldetails eines Items (Werte/Steine/Set) als normalisiertes Dict."""
+        return {}

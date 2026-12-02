@@ -94,6 +94,48 @@ class Aion2Provider(BaseProvider):
     async def servers(self, *, region: str = "eu") -> List[str]:
         return [s.get("serverName", "") for s in await self._server_list() if s.get("serverName")]
 
+    async def item_detail(self, ref: CharacterRef, item_id: int, enchant: int,
+                          slot_pos: int) -> Dict[str, Any]:
+        """Volldetails eines ausgerüsteten Items (Basis-/Zusatzwerte, Zusatz-
+        Skills, Mana-/Seelensteine, Götterstein, Set). Statnamen bleiben englisch
+        und werden erst bei der Anzeige lokalisiert."""
+        params = dict(self._common_params())
+        params.update({
+            "serverId": ref.server_id or "", "characterId": ref.char_id,
+            "id": str(item_id), "enchantLevel": str(enchant), "slotPos": str(slot_pos),
+        })
+        d = await self.http.get_json(f"{_ORIGIN}/api/character/equipment/item", params=params)
+        d = d or {}
+
+        def _stat(s):
+            return {"id": s.get("id", ""), "name": s.get("name", ""),
+                    "value": str(s.get("value", "")), "extra": str(s.get("extra", "") or "")}
+
+        god = d.get("godStoneStat") or []
+        god0 = god[0] if god else None
+        set_block = d.get("set") or None
+        return {
+            "name": d.get("name", ""),
+            "grade": d.get("grade", ""),
+            "grade_name": d.get("gradeName", ""),
+            "category": d.get("categoryName", ""),
+            "level": _int(d.get("level")),
+            "enchant": _int(d.get("enchantLevel")),
+            "icon": d.get("icon", ""),
+            "soul_bind": str(d.get("soulBindRate", "") or ""),
+            "main_stats": [_stat(s) for s in d.get("mainStats", []) or []],
+            "sub_stats": [_stat(s) for s in d.get("subStats", []) or []],
+            "sub_skills": [{"name": s.get("name", ""), "level": _int(s.get("level")),
+                            "icon": s.get("icon", "")} for s in d.get("subSkills", []) or []],
+            "stones": [{"id": s.get("id", ""), "name": s.get("name", ""),
+                        "value": str(s.get("value", "")), "grade": s.get("grade", ""),
+                        "icon": s.get("icon", "")} for s in d.get("magicStoneStat", []) or []],
+            "god_stone": ({"name": god0.get("name", ""), "desc": god0.get("desc", ""),
+                           "icon": god0.get("icon", "")} if god0 else None),
+            "set": ({"name": set_block.get("name", ""),
+                     "count": _int(set_block.get("equippedCount"))} if set_block else None),
+        }
+
     async def current_title_id(self, ref: CharacterRef) -> Optional[int]:
         """Liest die aktuell angezeigte Titel-ID FRISCH (use_etag=False), damit
         eine soeben vorgenommene Titeländerung sofort erkannt wird."""

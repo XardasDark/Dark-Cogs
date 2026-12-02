@@ -525,6 +525,102 @@ def _truncate(draw, text: str, font, max_w: float) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Arcana-Detailkarte (Set + Skills)
+# ─────────────────────────────────────────────────────────────────────────────
+_ARC_BLOCK = 76
+
+
+async def render_arcana(char: GameCharacter, details, images) -> Optional[io.BytesIO]:
+    """details = Liste[(EquipItem, detail-dict)]."""
+    if not pillow_available():
+        return None
+    urls: List[str] = []
+    for it, d in details:
+        if it.icon:
+            urls.append(it.icon)
+        for s in (d or {}).get("sub_skills", []) or []:
+            if s.get("icon"):
+                urls.append(s["icon"])
+    icon_bytes: Dict[str, bytes] = {}
+    if images is not None:
+        try:
+            icon_bytes = await images.fetch_many(urls)
+        except Exception:  # noqa: BLE001
+            pass
+    loop = asyncio.get_event_loop()
+    try:
+        return await loop.run_in_executor(None, _draw_arcana_card, char, details, icon_bytes)
+    except Exception:  # noqa: BLE001
+        log.exception("Arcana-Karte fehlgeschlagen")
+        return None
+
+
+def _draw_arcana_card(char: GameCharacter, details, icons) -> io.BytesIO:
+    from PIL import Image, ImageDraw
+
+    set_info = next((d.get("set") for _it, d in details if d and d.get("set")), None)
+    header_h = 72 + (20 if set_info else 0)
+    footer_h = 34
+    height = header_h + len(details) * _ARC_BLOCK + footer_h
+
+    img = Image.new("RGB", (_W, height), _BG_BOTTOM)
+    draw = ImageDraw.Draw(img)
+    for yy in range(height):
+        t = yy / max(height - 1, 1)
+        draw.line([(0, yy), (_W, yy)],
+                  fill=tuple(int(_BG_TOP[i] + (_BG_BOTTOM[i] - _BG_TOP[i]) * t) for i in range(3)))
+
+    draw.text((_PAD, 20), "ARCANA", font=_font(12, bold=True), fill=_ACCENT)
+    draw.text((_PAD, 38), char.name or "?", font=_font(26, bold=True), fill=_WHITE)
+    if set_info:
+        draw.text((_PAD, 74), f"Set: {set_info.get('name', '')} · {set_info.get('count', 0)} ausgerüstet",
+                  font=_font(13), fill=_CP)
+    _hline(draw, header_h)
+
+    y = header_h
+    for it, d in details:
+        _arcana_block(draw, img, icons, y, it, d or {})
+        y += _ARC_BLOCK
+
+    cy = y + footer_h // 2
+    draw.text((_PAD, cy), "Skills aus der Spiel-API · Namen aktuell englisch",
+              font=_font(10), fill=_INK_FAINT, anchor="lm")
+    draw.text((_W - _PAD, cy), "Herdenprofil", font=_font(11, bold=True), fill=_ACCENT, anchor="rm")
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return buf
+
+
+def _arcana_block(draw, img, icons, y, it, detail) -> None:
+    rgb = _grade_rgb(it.grade)
+    _icon_slot(draw, img, icons, it.icon, _PAD, y + 8, 44, rgb)
+    tx = _PAD + 56
+    draw.text((tx, y + 10), it.name or "?", font=_font(16, bold=True), fill=rgb)
+    if it.enchant:
+        nw = int(draw.textlength(it.name or "?", font=_font(16, bold=True)))
+        draw.text((tx + nw + 10, y + 12), f"+{it.enchant}", font=_font(13, bold=True), fill=_CP)
+
+    # Skills (subSkills) als kleine Icons + Name +Level
+    sx = tx
+    sy = y + 44
+    skills = detail.get("sub_skills", []) or []
+    if not skills:
+        draw.text((sx, sy), "—", font=_font(12), fill=_INK_FAINT, anchor="lm")
+    for s in skills:
+        label = f"{s.get('name', '')} +{s.get('level', 0)}"
+        w = int(draw.textlength(label, font=_font(12)))
+        if sx + 20 + w > _W - _PAD:
+            break
+        if _paste_icon(img, icons, s.get("icon", ""), sx, sy - 8, 16):
+            sx += 19
+        draw.text((sx, sy), label, font=_font(12), fill=_INK, anchor="lm")
+        sx += w + 16
+    _hline(draw, y + _ARC_BLOCK)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Leaderboard (pro Spiel)
 # ─────────────────────────────────────────────────────────────────────────────
 _LB_ROW = 54

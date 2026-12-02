@@ -46,7 +46,7 @@ from .providers.base import BaseProvider, CharacterRef, GameCharacter
 from .scheduler import RefreshScheduler
 from .storage import Store
 from .translate import ShugoTranslator
-from .views import OwnCharView, ProfileWizardView, VerifyTitleView
+from .views import ItemDetailView, OwnCharView, ProfileWizardView, VerifyTitleView
 
 log = logging.getLogger("red.dark-cogs.herdenprofil")
 
@@ -68,6 +68,7 @@ class Herdenprofil(commands.Cog):
         self.providers: Dict[str, BaseProvider] = build_providers(self.http)
         self._provider_cache: Dict[tuple, BaseProvider] = {}
         self._translators: Dict[str, ShugoTranslator] = {}
+        self._itemdetail_cache: Dict[tuple, tuple] = {}  # (ref_key, slot_pos) → (detail, ts)
         # Standard-Sprache für den Hintergrund-Scheduler (Snapshots sind global).
         self.default_locale = "de-DE"
         self.scheduler = RefreshScheduler(self)
@@ -157,12 +158,95 @@ class Herdenprofil(commands.Cog):
             return discord.File(buf, filename=f"{(char.name or 'char')}.png")
         return None
 
-    async def _send_card(self, ctx: commands.Context, char: GameCharacter) -> None:
+    async def _card_message(self, char: GameCharacter) -> dict:
+        """Baut die Sende-Argumente für eine Charakterkarte inkl. Detail-View."""
+        view = ItemDetailView(self, char) if (char.equipment or char.arcana) else None
         file = await self._render_file(char)
         if file is not None:
-            await ctx.send(file=file)
-        else:
-            await ctx.send(embed=E.character_fallback(char))
+            return {"file": file, "view": view}
+        return {"embed": E.character_fallback(char), "view": view}
+
+    async def _send_card(self, ctx: commands.Context, char: GameCharacter) -> None:
+        await ctx.send(**await self._card_message(char))
+
+    async def _render_arcana_card(self, guild: discord.Guild, char: GameCharacter):
+        """Rendert die Arcana-Detailkarte (Set + Skills) – lädt die Arcana-Details
+        (gecacht) und zeichnet sie."""
+        details = []
+        for it in char.arcana:
+            try:
+                d = await self._item_detail(guild, char.ref, it)
+            except Exception:  # noqa: BLE001
+                d = {}
+            details.append((it, d))
+        return await cards.render_arcana(char, details, self.image_cache)
+
+    # ── Item-Details (on demand, in-memory gecacht) ───────────────────────────
+    async def _item_detail(self, guild: discord.Guild, ref: CharacterRef, item) -> dict:
+        key = (ref.key(), item.slot_pos)
+        cached = self._itemdetail_cache.get(key)
+        if cached and (time.time() - cached[1]) < 3600:
+            return cached[0]
+        provider = await self._get_provider(guild, ref.provider)
+        if provider is None:
+            raise ValueError("Spiel nicht aktiviert.")
+        detail = await provider.item_detail(ref, item.item_id, item.enchant, item.slot_pos)
+        self._itemdetail_cache[key] = (detail, time.time())
+        return detail
+
+    async def _item_detail_embed(self, guild: discord.Guild, detail: dict, item) -> discord.Embed:
+        _region, locale = await self.store.aion_region_locale(guild)
+        tr = self._get_translator(locale)
+
+        async def L(stat_id: str, fallback: str) -> str:
+            try:
+                return (await tr.stat_label(stat_id)) or fallback
+            except Exception:  # noqa: BLE001
+                return fallback
+
+        grade = detail.get("grade", "")
+        grade_rgb = int(C.grade_color(grade).lstrip("#"), 16)
+        enh = f"+{detail.get('enchant')} " if detail.get("enchant") else ""
+        embed = discord.Embed(title=f"{enh}{detail.get('name') or item.name}", color=grade_rgb)
+        sub = " · ".join(x for x in [detail.get("grade_name") or grade, detail.get("category")] if x)
+        if sub:
+            embed.description = sub
+
+        def _signed(v: str) -> str:
+            v = str(v)
+            return v if v[:1] in ("+", "-") else f"+{v}"
+
+        if detail.get("main_stats"):
+            lines = []
+            for s in detail["main_stats"]:
+                name = await L(s["id"], s["name"])
+                extra = f"  (+{s['extra']})" if s.get("extra") and s["extra"] not in ("", "0") else ""
+                lines.append(f"{name}: **{s['value']}**{extra}")
+            embed.add_field(name="Basiswerte", value="\n".join(lines), inline=True)
+        if detail.get("sub_stats"):
+            lines = [f"{await L(s['id'], s['name'])}: **{_signed(s['value'])}**"
+                     for s in detail["sub_stats"]]
+            embed.add_field(name="Zusätzliche Werte", value="\n".join(lines), inline=True)
+        if detail.get("sub_skills"):
+            lines = [f"**{s['name']}** +{s['level']}" for s in detail["sub_skills"]]
+            embed.add_field(name="Fähigkeiten", value="\n".join(lines), inline=False)
+        if detail.get("stones"):
+            lines = [f"{await L(s['id'], s['name'])} {_signed(s['value'])}"
+                     for s in detail["stones"]]
+            embed.add_field(name=f"Steine ({len(detail['stones'])})", value="\n".join(lines), inline=True)
+        if detail.get("god_stone"):
+            gs = detail["god_stone"]
+            val = f"**{gs['name']}**"
+            if gs.get("desc"):
+                val += f"\n{gs['desc'][:300]}"
+            embed.add_field(name="Götterstein", value=val, inline=False)
+        if detail.get("set"):
+            st = detail["set"]
+            embed.add_field(name="Set", value=f"{st['name']} ({st['count']} ausgerüstet)", inline=False)
+        sb = detail.get("soul_bind")
+        if sb:
+            embed.set_footer(text=f"Seelenbindungsrate {sb}%")
+        return embed
 
     async def _starter_title_names(self, guild: discord.Guild) -> Dict[int, str]:
         """Lokalisierte Namen der Starter-Titel (für die Besitz-Verifikation)."""

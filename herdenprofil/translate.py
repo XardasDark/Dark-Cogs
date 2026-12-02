@@ -37,6 +37,7 @@ log = logging.getLogger("red.dark-cogs.herdenprofil.translate")
 
 _ITEMS_URL = "https://shugo.gg/data/i18n/{lang}/items/names.json"
 _TITLES_URL = "https://shugo.gg/data/i18n/{lang}/titles.json"
+_STATMETA_URL = "https://shugo.gg/data/i18n/{lang}/items/stat-meta.json"  # Stat-ID → lok. Label
 _CATALOG_TTL = 7 * 24 * 3600  # eine Woche
 
 # shugos /data/-Endpunkte antworten nur mit Browser-typischen Headern.
@@ -57,22 +58,32 @@ class ShugoTranslator:
         self.lang = (locale.split("-")[0] or "de").lower()
         self._items: Optional[Dict[str, str]] = None
         self._titles: Optional[Dict[str, Any]] = None
+        self._stats: Dict[str, str] = {}      # Stat-ID → lokalisiertes Label
         self._loaded_at: float = 0.0
 
     # ── Kataloge laden (lazy, gecacht) ────────────────────────────────────────
     async def _ensure_catalogs(self) -> None:
         if self._items is not None and (time.time() - self._loaded_at) < _CATALOG_TTL:
             return
+        headers = dict(_HEADERS)
+        headers["Referer"] = f"https://shugo.gg/{self.lang}/"  # steuert die Sprache
         try:
             items = await self.http.get_json(
-                _ITEMS_URL.format(lang=self.lang), headers=_HEADERS, use_etag=False)
+                _ITEMS_URL.format(lang=self.lang), headers=headers, use_etag=False)
             titles = await self.http.get_json(
-                _TITLES_URL.format(lang=self.lang), headers=_HEADERS, use_etag=False)
+                _TITLES_URL.format(lang=self.lang), headers=headers, use_etag=False)
             self._items = items if isinstance(items, dict) else {}
             self._titles = (titles or {}).get("titles", {}) if isinstance(titles, dict) else {}
+            try:
+                meta = await self.http.get_json(
+                    _STATMETA_URL.format(lang=self.lang), headers=headers, use_etag=False)
+                stats = (meta or {}).get("stats", {}) if isinstance(meta, dict) else {}
+                self._stats = {k: v.get("l", "") for k, v in stats.items() if isinstance(v, dict)}
+            except Exception:  # noqa: BLE001 – Statnamen bleiben englisch
+                self._stats = self._stats or {}
             self._loaded_at = time.time()
-            log.info("shugo-Kataloge geladen (%s): %s Items, %s Titel",
-                     self.lang, len(self._items), len(self._titles))
+            log.info("shugo-Kataloge geladen (%s): %s Items, %s Titel, %s Stats",
+                     self.lang, len(self._items), len(self._titles), len(self._stats))
         except Exception as exc:  # noqa: BLE001 – Fallback auf englische Namen
             log.warning("shugo-Kataloge konnten nicht geladen werden: %s", exc)
             if self._items is None:
@@ -99,6 +110,11 @@ class ShugoTranslator:
         """Lokalisierter Titelname (lädt den Katalog bei Bedarf)."""
         await self._ensure_catalogs()
         return self._title(title_id)
+
+    async def stat_label(self, stat_id: str) -> Optional[str]:
+        """Lokalisierter Statname (z. B. 'AGI' → 'Präzision')."""
+        await self._ensure_catalogs()
+        return self._stats.get(stat_id)
 
     # ── öffentliche API ───────────────────────────────────────────────────────
     async def localize(self, char: GameCharacter) -> None:
