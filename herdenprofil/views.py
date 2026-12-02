@@ -402,13 +402,13 @@ class VerifyTitleView(discord.ui.View):
         self.wizard = wizard
 
     def prompt_text(self) -> str:
-        opts = ", ".join(f"**{n}**" for n in self.verify_titles.values())
-        return (f"🔐 **Besitz-Verifikation für {self.char.name}**\n"
+        opts = "\n".join(f"- {n}" for n in self.verify_titles.values())
+        return (f"🔐 **Besitz-Verifikation** für den Charakter **{self.char.name}**\n"
                 f"So bestätigst du, dass dir der Charakter gehört:\n"
-                f"1️⃣ Rüste im Spiel **einen dieser Titel NEU aus** (einen, den du gerade nicht trägst) "
-                f"– egal ob als angezeigter Titel **oder** in einem Stat-Titel-Slot:\n{opts}\n"
-                f"2️⃣ Falls die Änderung nicht erkannt wird, **logg dich kurz aus** – die Web-API "
-                f"übernimmt Titelwechsel teils erst dann (1–2 Min).\n"
+                f"1️⃣ Rüste im Spiel **einen dieser Titel NEU aus** (einen, den du gerade nicht trägst):\n"
+                f"{opts}\n"
+                f"2️⃣ Falls die Änderung nicht erkannt wird, **warte ein paar Minuten** – die API "
+                f"übernimmt Titelwechsel teils erst nach mehreren Minuten.\n"
                 f"3️⃣ Klick **Verifizieren** (mehrfach versuchbar). Danach kannst du den Titel "
                 f"wieder zurückstellen.")
 
@@ -437,8 +437,9 @@ class VerifyTitleView(discord.ui.View):
         if not (added & set(self.verify_titles)):
             await interaction.followup.send(embed=E.err(
                 "Noch nicht erkannt. Rüste **einen der genannten Titel NEU aus** (einen, den du "
-                "vorher nicht getragen hast). Falls du es schon getan hast: einmal **ausloggen** "
-                "(1–2 Min warten), dann erneut **Verifizieren**."), ephemeral=True)
+                "vorher nicht getragen hast).\nFalls du es schon getan hast: **warte ein paar "
+                "Minuten**, bis die API die Änderung erkannt hat, dann erneut **Verifizieren**."),
+                ephemeral=True)
             return
         # Erfolg: verknüpfen (verifiziert).
         self.char.ref.verified = True

@@ -418,10 +418,11 @@ class Herdenprofil(commands.Cog):
                 await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
                 return
 
-        # Besitz-Verifikation verlangen (falls aktiviert)?
+        # Besitz-Verifikation verlangen (falls aktiviert)? Meldung nur für den
+        # Nutzer sichtbar (ephemeral), damit andere Spieler sie nicht sehen.
         view = await self._make_verify_view(ctx.guild, ctx.author, key, char)
         if view is not None:
-            await ctx.send(content=view.prompt_text(), view=view, ephemeral=bool(ctx.interaction))
+            await ctx.send(content=view.prompt_text(), view=view, ephemeral=True)
             return
 
         added = await self.store.add_character(ctx.author, char.ref)
