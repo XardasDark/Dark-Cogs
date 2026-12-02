@@ -119,6 +119,9 @@ async def render_card(char: GameCharacter, images) -> Optional[io.BytesIO]:
     for t in char.titles:
         if not t.displayed:
             urls.append(_title_img_url(t.category))
+    class_icon = char.extra.get("class_icon") if isinstance(char.extra, dict) else None
+    if class_icon:
+        urls.append(class_icon)
     if char.pet and char.pet.icon:
         urls.append(char.pet.icon)
     if char.wings and char.wings.icon:
@@ -305,7 +308,12 @@ def _draw_header(draw, img, char, icons, y0: int, h: int) -> int:
         char.char_class, char.faction, char.server,
         char.region.upper() if char.region else "",
     ] if x)
-    draw.text((ix, cy), meta, font=_font(15), fill=_INK_DIM)
+    # Klassen-Icon direkt vor der Meta-Zeile (beim Klassennamen).
+    mx = ix
+    class_icon = char.extra.get("class_icon") if isinstance(char.extra, dict) else None
+    if class_icon and _paste_icon(img, icons, class_icon, ix, cy - 2, 20):
+        mx += 26
+    draw.text((mx, cy + 1), meta, font=_font(15), fill=_INK_DIM)
     cy += 24
     if char.guild:
         draw.text((ix, cy), f"Legion  {char.guild}", font=_font(13), fill=_INK_FAINT)

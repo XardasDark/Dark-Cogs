@@ -201,6 +201,10 @@ class Aion2Provider(BaseProvider):
         class_slug = profile.get("className", "")
         class_map = await self._class_map()
         char.char_class = class_map.get(class_slug, class_slug)
+        # Klassen-Icon (shugo hostet sie unter dem engl. Klassennamen).
+        if class_slug:
+            char.extra["class_icon"] = (
+                f"https://shugo.gg/images/classes/{class_slug.lower().replace(' ', '')}.png")
         char.combat_power = _int(profile.get("combatPower"))
         char.faction = _FACTIONS.get(_int(profile.get("raceId")), profile.get("raceName", ""))
         char.server = profile.get("serverName", ref.server)
