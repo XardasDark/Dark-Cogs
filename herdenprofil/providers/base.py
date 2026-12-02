@@ -235,3 +235,7 @@ class BaseProvider:
                           slot_pos: int) -> Dict[str, Any]:
         """Volldetails eines Items (Werte/Steine/Set) als normalisiertes Dict."""
         return {}
+
+    def profile_url(self, char: "GameCharacter", *, locale: str = "de-DE") -> Optional[str]:
+        """Externe Profil-Seite (z. B. shugo.gg) für „mehr Infos". None = keine."""
+        return None

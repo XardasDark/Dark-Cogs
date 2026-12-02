@@ -102,7 +102,8 @@ class AddCharModal(discord.ui.Modal, title="Charakter hinzufügen"):
         added = await cog.store.add_character(self.wizard.member, char.ref)
         prefix = "Verknüpft" if added else "Bereits verknüpft – aktualisiert"
         await interaction.followup.send(
-            content=f"✅ {prefix}: **{char.name}**", ephemeral=True, **await cog._card_message(char))
+            content=f"✅ {prefix}: **{char.name}**", ephemeral=True,
+            **await cog._card_message(char, self.wizard.guild))
         await self.wizard.refresh()
 
 
@@ -303,7 +304,7 @@ class OwnCharSelect(discord.ui.Select):
         except Exception as exc:  # noqa: BLE001
             await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
             return
-        await interaction.followup.send(**await self.cog._card_message(char))
+        await interaction.followup.send(**await self.cog._card_message(char, interaction.guild))
 
 
 class OwnCharView(discord.ui.View):
@@ -372,11 +373,16 @@ class ArcanaDetailButton(discord.ui.Button):
 
 
 class ItemDetailView(discord.ui.View):
-    def __init__(self, cog, char: GameCharacter) -> None:
+    def __init__(self, cog, char: GameCharacter, *, profile_url: Optional[str] = None) -> None:
         super().__init__(timeout=600)
-        self.add_item(ItemDetailSelect(cog, char))
+        if char.equipment or char.arcana:
+            self.add_item(ItemDetailSelect(cog, char))
         if char.arcana:
             self.add_item(ArcanaDetailButton(cog, char))
+        if profile_url:
+            self.add_item(discord.ui.Button(
+                label="Auf shugo.gg ansehen", emoji="🔗",
+                style=discord.ButtonStyle.link, url=profile_url))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -439,7 +445,8 @@ class VerifyTitleView(discord.ui.View):
                 content=f"✅ **{self.char.name}** verifiziert & mit deinem Profil verknüpft.", view=self)
         except Exception:  # noqa: BLE001
             pass
-        await interaction.followup.send(ephemeral=True, **await self.cog._card_message(self.char))
+        await interaction.followup.send(
+            ephemeral=True, **await self.cog._card_message(self.char, self.member.guild))
         if self.wizard is not None:
             await self.wizard.refresh()
         self.stop()

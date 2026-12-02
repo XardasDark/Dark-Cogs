@@ -136,6 +136,17 @@ class Aion2Provider(BaseProvider):
                      "count": _int(set_block.get("equippedCount"))} if set_block else None),
         }
 
+    def profile_url(self, char: GameCharacter, *, locale: str = "de-DE") -> Optional[str]:
+        """shugo.gg-Charakterseite, z. B.
+        https://shugo.gg/de/character/global/eu-azphel/XardasDark"""
+        server = (char.server or "").lower().replace(" ", "")
+        name = char.name or ""
+        if not (server and name):
+            return None
+        lang = (locale.split("-")[0] or "de").lower()
+        return (f"https://shugo.gg/{lang}/character/global/"
+                f"{self.region}-{server}/{urllib.parse.quote(name)}")
+
     async def current_title_id(self, ref: CharacterRef) -> Optional[int]:
         """Liest die aktuell angezeigte Titel-ID FRISCH (use_etag=False), damit
         eine soeben vorgenommene Titeländerung sofort erkannt wird."""

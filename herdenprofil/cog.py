@@ -158,16 +158,33 @@ class Herdenprofil(commands.Cog):
             return discord.File(buf, filename=f"{(char.name or 'char')}.png")
         return None
 
-    async def _card_message(self, char: GameCharacter) -> dict:
-        """Baut die Sende-Argumente für eine Charakterkarte inkl. Detail-View."""
-        view = ItemDetailView(self, char) if (char.equipment or char.arcana) else None
+    async def _profile_url(self, char: GameCharacter, guild: Optional[discord.Guild]) -> Optional[str]:
+        provider = self.providers.get(char.ref.provider)
+        if provider is None:
+            return None
+        locale = "de-DE"
+        if guild is not None:
+            _region, locale = await self.store.aion_region_locale(guild)
+        try:
+            return provider.profile_url(char, locale=locale)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _card_message(self, char: GameCharacter,
+                            guild: Optional[discord.Guild] = None) -> dict:
+        """Baut die Sende-Argumente für eine Charakterkarte inkl. Detail-View
+        (Item-Menü, Arcana-Button, shugo-Link)."""
+        url = await self._profile_url(char, guild)
+        view = ItemDetailView(self, char, profile_url=url)
+        if not view.children:
+            view = None
         file = await self._render_file(char)
         if file is not None:
             return {"file": file, "view": view}
         return {"embed": E.character_fallback(char), "view": view}
 
     async def _send_card(self, ctx: commands.Context, char: GameCharacter) -> None:
-        await ctx.send(**await self._card_message(char))
+        await ctx.send(**await self._card_message(char, ctx.guild))
 
     async def _render_arcana_card(self, guild: discord.Guild, char: GameCharacter):
         """Rendert die Arcana-Detailkarte (Set + Skills) – lädt die Arcana-Details
