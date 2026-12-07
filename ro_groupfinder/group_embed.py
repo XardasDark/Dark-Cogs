@@ -545,6 +545,35 @@ def build_member_add_slot_view(group: Dict) -> ui.View:
     return view
 
 
+def build_member_add_class_view(group: Dict, slot_index: int) -> ui.View:
+    """
+    Klassen-/Rollen-Auswahl für einen manuell eingetragenen Spieler.
+
+    Nutzt dieselbe Logik wie der Beitritts-Flow: Bei einem Rollen-Slot (z. B. DD)
+    stehen alle Klassen zur Wahl, die diese Rolle füllen können (z. B. Beschwörer).
+    """
+    view   = ui.View(timeout=120)
+    msg_id = str(group.get("message_id", ""))
+    slot   = next((s for s in group.get("slots", []) if s["slot_index"] == slot_index), None)
+    options = (
+        _build_join_class_options_for_slot(slot, group.get("guild_id"), group.get("channel_id"))
+        if slot else []
+    )
+    view.add_item(ui.Select(
+        placeholder="Welche Klasse/Rolle spielt der Spieler?",
+        options=options[:25] or [discord.SelectOption(label="Beliebig", value="role:beliebig")],
+        custom_id=f"manage_member_add_class:{msg_id}:{slot_index}",
+        row=0,
+    ))
+    view.add_item(ui.Button(
+        label="← Zurück",
+        style=discord.ButtonStyle.secondary,
+        custom_id=f"manage_member_add:{msg_id}",
+        row=4,
+    ))
+    return view
+
+
 def build_manage_slots_view(group: Dict) -> ui.View:
     """
     Plätze nachträglich hinzufügen oder entfernen – für Gruppenführer/Admins.
