@@ -82,6 +82,7 @@ from .data_manager import (
     migrate_legacy_data,
     migrate_games,
     migrate_class_roles,
+    migrate_preset_goals,
     set_group_ended,
     reopen_group,
     update_group_fields,
@@ -197,6 +198,8 @@ class ROGroupFinder(commands.Cog):
         migrate_to_profiles()
         # Mehrfachrollen (``roles``) aus aktualisierten Presets nachziehen (idempotent).
         migrate_class_roles()
+        # Neue Preset-Ziele (z. B. „Raid") in bestehende Profile nachziehen (idempotent).
+        migrate_preset_goals()
         self.scheduler.start()
 
     async def cog_unload(self) -> None:

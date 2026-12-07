@@ -579,6 +579,50 @@ def migrate_class_roles() -> None:
         save_profiles(profiles)
 
 
+def migrate_preset_goals() -> None:
+    """
+    Idempotente Nachrüstung neuer Preset-Ziele in bereits angewandte Spiel-Daten
+    (copy-on-apply).
+
+    Wird dem gebündelten Preset ein neues Ziel hinzugefügt (z. B. „Raid"), erreicht
+    das die vorhandenen Guild-Kopien nicht. Diese Migration hängt alle Ziele des
+    Presets, deren ``key`` noch nicht vorhanden ist, hinten an. Bestehende (auch
+    angepasste) Ziele bleiben unangetastet – es wird nur ergänzt, nie entfernt.
+    """
+    preset_cache: Dict[str, List[Dict]] = {}
+
+    def preset_goals(game_key: Optional[str]) -> List[Dict]:
+        if not game_key:
+            return []
+        if game_key not in preset_cache:
+            preset = load_preset(game_key)
+            preset_cache[game_key] = list((preset or {}).get("goals", []))
+        return preset_cache[game_key]
+
+    def backfill(game: Dict) -> bool:
+        """Hängt fehlende Preset-Ziele an game["goals"] an; True, wenn geändert."""
+        pgoals = preset_goals(game.get("game_key"))
+        if not pgoals:
+            return False
+        goals = game.setdefault("goals", [])
+        have  = {g.get("key") for g in goals}
+        touched = False
+        for pg in pgoals:
+            if pg.get("key") and pg["key"] not in have:
+                goals.append(dict(pg))
+                have.add(pg["key"])
+                touched = True
+        return touched
+
+    games = load_games()
+    if any([backfill(game) for game in games.values()]):
+        save_games(games)
+
+    profiles = load_profiles()
+    if any([backfill(p) for plist in profiles.values() for p in plist]):
+        save_profiles(profiles)
+
+
 def _resolve_game(guild_id: Optional[int], channel_id: Optional[int] = None) -> Dict:
     """
     Liefert die effektiven Spiel-Daten für einen Kontext:
