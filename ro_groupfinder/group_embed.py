@@ -574,6 +574,36 @@ def build_member_add_class_view(group: Dict, slot_index: int) -> ui.View:
     return view
 
 
+def build_member_add_target_view(group: Dict) -> ui.View:
+    """
+    Ziel-Auswahl für den manuellen Eintrag: ein echtes Discord-Mitglied verknüpfen
+    (zählt wie eine Anmeldung) oder einen externen Spieler nur per Name eintragen.
+    """
+    view   = ui.View(timeout=120)
+    msg_id = str(group.get("message_id", ""))
+
+    view.add_item(ui.UserSelect(
+        placeholder="Discord-Mitglied verknüpfen…",
+        min_values=1,
+        max_values=1,
+        custom_id=f"manage_member_add_user:{msg_id}",
+        row=0,
+    ))
+    view.add_item(ui.Button(
+        label="🙋 Externer Spieler (ohne Discord)",
+        style=discord.ButtonStyle.secondary,
+        custom_id=f"manage_member_add_external:{msg_id}",
+        row=1,
+    ))
+    view.add_item(ui.Button(
+        label="← Zurück",
+        style=discord.ButtonStyle.secondary,
+        custom_id=f"manage_member_add:{msg_id}",
+        row=4,
+    ))
+    return view
+
+
 def build_manage_slots_view(group: Dict) -> ui.View:
     """
     Plätze nachträglich hinzufügen oder entfernen – für Gruppenführer/Admins.

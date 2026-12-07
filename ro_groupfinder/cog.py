@@ -115,6 +115,7 @@ from .group_embed import (
     build_manage_members_view,
     build_member_add_slot_view,
     build_member_add_class_view,
+    build_member_add_target_view,
     _build_join_class_options_for_slot,
     build_manage_slots_view,
     build_edit_view,
@@ -156,6 +157,11 @@ from .constants import (
 # Key: f"{guild_id}:{user_id}"
 # ─────────────────────────────────────────────────────────────────────────────
 _join_sessions: Dict[str, Dict] = {}
+
+# In-Memory: laufender "Spieler manuell eintragen"-Flow (Slot + Klasse zwischen den
+# Auswahl-Schritten halten, da die Klassen-Info nicht custom_id-sicher ist).
+# Key: f"{guild_id}:{user_id}"
+_member_add_sessions: Dict[str, Dict] = {}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1084,6 +1090,8 @@ class ROGroupFinder(commands.Cog):
             "manage_member_add":      self._handle_manage_member_add,
             "manage_member_add_slot": self._handle_manage_member_add_slot,
             "manage_member_add_class": self._handle_manage_member_add_class,
+            "manage_member_add_user": self._handle_manage_member_add_user,
+            "manage_member_add_external": self._handle_manage_member_add_external,
             "manage_slots":           self._handle_manage_slots,
             "manage_slot_add":        self._handle_manage_slot_add,
             "manage_slot_remove":     self._handle_manage_slot_remove,
@@ -1749,9 +1757,7 @@ class ROGroupFinder(commands.Cog):
         display, emoji = self._resolve_fill_choice(
             group, options[0].value if options else "", slot
         )
-        await interaction.response.send_modal(
-            AddExternalMemberModal(msg_id, slot_index, display, emoji, self)
-        )
+        await self._show_member_add_target(interaction, group, slot_index, display, emoji)
 
     async def _handle_manage_member_add_class(
         self, interaction: discord.Interaction, msg_id: int, parts: list
@@ -1775,9 +1781,7 @@ class ROGroupFinder(commands.Cog):
         display, emoji = self._resolve_fill_choice(
             group, interaction.data["values"][0], slot
         )
-        await interaction.response.send_modal(
-            AddExternalMemberModal(msg_id, slot_index, display, emoji, self)
-        )
+        await self._show_member_add_target(interaction, group, slot_index, display, emoji)
 
     def _resolve_fill_choice(self, group: Dict, value: str, slot: Dict) -> tuple:
         """
@@ -1795,22 +1799,135 @@ class ROGroupFinder(commands.Cog):
                 return role["name"], role["emoji"]
         return slot.get("display_name", "?"), slot.get("emoji", "❓")
 
-    async def complete_external_add(
+    async def _show_member_add_target(
         self,
         interaction:   discord.Interaction,
-        msg_id:        int,
+        group:         Dict,
         slot_index:    int,
-        player_name:   str,
         class_display: str,
         class_emoji:   str,
     ) -> None:
-        """Trägt einen manuell benannten Spieler (z. B. extern) auf einen Slot ein."""
+        """
+        Zeigt die Ziel-Auswahl: ein echtes Discord-Mitglied verknüpfen (zählt wie
+        eine normale Anmeldung) ODER einen externen Spieler nur per Name eintragen.
+        Die (nicht custom_id-sichere) Klassen-Info wird in einer kurzlebigen Session
+        gehalten.
+        """
+        key = f"{interaction.guild_id}:{interaction.user.id}"
+        _member_add_sessions[key] = {
+            "msg_id":        group.get("message_id"),
+            "slot_index":    slot_index,
+            "class_display": class_display,
+            "class_emoji":   class_emoji,
+        }
+        embed = discord.Embed(
+            title="➕ Spieler manuell eintragen",
+            description=(
+                f"Slot {slot_index + 1}: {class_emoji} **{class_display}**\n\n"
+                "• **Discord-Mitglied verknüpfen** – wird wie eine normale Anmeldung "
+                "behandelt (echte Erwähnung, bekommt Gruppen-DMs).\n"
+                "• **Externer Spieler** – nur ein Name, blockt den Platz (für Leute "
+                "ohne Discord)."
+            ),
+            color=COLOR_OPEN,
+        )
+        await interaction.response.edit_message(
+            embed=embed, view=build_member_add_target_view(group)
+        )
+
+    def _resolved_user_name(self, interaction: discord.Interaction, member_id: int) -> str:
+        """Ermittelt den Anzeigenamen eines ausgewählten Users (auch wenn nicht gecacht)."""
+        member = interaction.guild.get_member(member_id) if interaction.guild else None
+        if member:
+            return member.display_name
+        data = interaction.data.get("resolved", {}) or {}
+        m = (data.get("members") or {}).get(str(member_id)) or {}
+        u = (data.get("users") or {}).get(str(member_id)) or {}
+        return m.get("nick") or u.get("global_name") or u.get("username") or f"User {member_id}"
+
+    async def _handle_manage_member_add_user(
+        self, interaction: discord.Interaction, msg_id: int, parts: list
+    ) -> None:
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.defer()
+            return
+        if not await self._is_leader_or_admin(interaction, group):
+            await interaction.response.defer()
+            return
+
+        key  = f"{interaction.guild_id}:{interaction.user.id}"
+        sess = _member_add_sessions.get(key)
+        if not sess:
+            await interaction.response.send_message(
+                "⚠️ Die Auswahl ist abgelaufen. Bitte starte **➕ Spieler manuell "
+                "eintragen** erneut.", ephemeral=True
+            )
+            return
+
+        values = interaction.data.get("values") or []
+        if not values:
+            await interaction.response.defer()
+            return
+        member_id   = int(values[0])
+        member_name = self._resolved_user_name(interaction, member_id)
+
+        if is_user_in_group(group, member_id):
+            await interaction.response.send_message(
+                f"ℹ️ <@{member_id}> ist bereits in dieser Gruppe.", ephemeral=True
+            )
+            return
+
+        await interaction.response.send_modal(
+            AddMemberNameModal(sess, member_id, member_name, self)
+        )
+
+    async def _handle_manage_member_add_external(
+        self, interaction: discord.Interaction, msg_id: int, parts: list
+    ) -> None:
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.defer()
+            return
+        if not await self._is_leader_or_admin(interaction, group):
+            await interaction.response.defer()
+            return
+
+        key  = f"{interaction.guild_id}:{interaction.user.id}"
+        sess = _member_add_sessions.get(key)
+        if not sess:
+            await interaction.response.send_message(
+                "⚠️ Die Auswahl ist abgelaufen. Bitte starte **➕ Spieler manuell "
+                "eintragen** erneut.", ephemeral=True
+            )
+            return
+
+        await interaction.response.send_modal(
+            AddMemberNameModal(sess, None, None, self)
+        )
+
+    async def complete_member_add(
+        self,
+        interaction: discord.Interaction,
+        session:     Dict,
+        member_id:   Optional[int],
+        member_name: Optional[str],
+        ingame_name: str,
+    ) -> None:
+        """
+        Trägt einen Spieler auf den in der Session hinterlegten Slot ein – entweder
+        als verknüpftes Discord-Mitglied (``member_id`` gesetzt, zählt wie eine
+        Anmeldung) oder als externen Spieler (nur Name, Platzhalter-Owner).
+        """
+        key           = f"{interaction.guild_id}:{interaction.user.id}"
+        msg_id        = session.get("msg_id")
+        slot_index    = session.get("slot_index")
+        class_display = session.get("class_display")
+        class_emoji   = session.get("class_emoji")
+
         group = get_group_by_message(interaction.guild_id, msg_id)
         if not group:
             await interaction.response.send_message("❌ Gruppe nicht gefunden.", ephemeral=True)
-            return
-        if not player_name:
-            await interaction.response.send_message("⚠️ Bitte gib einen Namen ein.", ephemeral=True)
             return
 
         slot = next((s for s in group["slots"] if s["slot_index"] == slot_index), None)
@@ -1820,17 +1937,34 @@ class ROGroupFinder(commands.Cog):
             )
             return
 
-        # Externe Spieler haben keinen eigenen Discord-Account: Als Platzhalter-Owner
-        # dient der Gruppenführer (wie bei im Wizard vorbefüllten Mitgliedern), bei
-        # führungslosen Gruppen der eintragende Admin. Der angezeigte Name ist der
-        # eingegebene Spielername.
-        owner_id = group.get("creator_id") or interaction.user.id
+        linked = member_id is not None
+        if linked:
+            if is_user_in_group(group, member_id):
+                await interaction.response.send_message(
+                    f"ℹ️ <@{member_id}> ist bereits in dieser Gruppe.", ephemeral=True
+                )
+                return
+            owner_id     = member_id
+            display_name = member_name or f"User {member_id}"
+            ingame       = ingame_name or display_name
+        else:
+            if not ingame_name:
+                await interaction.response.send_message(
+                    "⚠️ Bitte gib einen Namen ein.", ephemeral=True
+                )
+                return
+            # Externe Spieler haben keinen eigenen Discord-Account: Platzhalter-Owner
+            # ist der Gruppenführer (bzw. bei führungslosen Gruppen der Admin).
+            owner_id     = group.get("creator_id") or interaction.user.id
+            display_name = ingame_name
+            ingame       = ingame_name
+
         success = fill_slot(
             group        = group,
             slot_index   = slot_index,
             user_id      = owner_id,
-            username     = player_name,
-            ingame_name  = player_name,
+            username     = display_name,
+            ingame_name  = ingame,
             filled_class = class_display or slot["display_name"],
             filled_emoji = class_emoji or slot["emoji"],
         )
@@ -1839,17 +1973,24 @@ class ROGroupFinder(commands.Cog):
                 "❌ Der Platz konnte nicht belegt werden.", ephemeral=True
             )
             return
-        slot["filled_external"] = True
+        slot["filled_external"] = not linked
+        if linked:
+            # Falls das Mitglied auf der Warteliste stand → dort entfernen.
+            remove_from_waitlist(group, member_id)
+
+        _member_add_sessions.pop(key, None)
         touch_group_activity(group)
         save_group(interaction.guild_id, group)
 
         # WICHTIG: Zuerst (schnell) auf die Modal-Interaction antworten – die
         # langsamen Netzwerk-Updates danach, sonst läuft das 3-Sekunden-Fenster der
         # Interaction ab (Fehler 10062 "Unknown interaction").
+        who   = f"<@{member_id}>" if linked else f"**{ingame}**"
+        label = f"{class_emoji or slot['emoji']} {class_display or slot['display_name']}"
         await interaction.response.send_message(
-            f"✅ **{player_name}** ({class_emoji or slot['emoji']} {class_display or slot['display_name']}) "
-            f"wurde auf Slot {slot_index + 1} eingetragen.",
+            f"✅ {who} ({label}) wurde auf Slot {slot_index + 1} eingetragen.",
             ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
         await self._refresh_group_message(group)
@@ -3176,29 +3317,38 @@ class WaitlistJoinModal(ui.Modal, title="Warteliste beitreten"):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# MANUELLER SPIELER-EINTRAG (externe Teilnehmer)
+# MANUELLER SPIELER-EINTRAG (Discord-Mitglied verknüpfen oder externer Name)
 # ─────────────────────────────────────────────────────────────────────────────
 
-class AddExternalMemberModal(ui.Modal, title="Spieler manuell eintragen"):
-    player_name = ui.TextInput(
-        label="Name des Spielers",
-        placeholder="z. B. externer Teilnehmer / In-Game-Name",
-        max_length=50,
-    )
+class AddMemberNameModal(ui.Modal):
+    """
+    Namenseingabe für den manuellen Spieler-Eintrag.
 
-    def __init__(self, msg_id: int, slot_index: int,
-                 class_display: str, class_emoji: str, cog: ROGroupFinder):
-        super().__init__()
-        self.msg_id        = msg_id
-        self.slot_index    = slot_index
-        self.class_display = class_display
-        self.class_emoji   = class_emoji
-        self.cog           = cog
+    - Verknüpftes Discord-Mitglied (``member_id`` gesetzt): In-Game-Name optional,
+      Vorgabe ist der Discord-Anzeigename.
+    - Externer Spieler (``member_id`` None): Name ist Pflicht.
+    """
+
+    def __init__(self, session: Dict, member_id: Optional[int],
+                 member_name: Optional[str], cog: ROGroupFinder):
+        self.linked      = member_id is not None
+        super().__init__(title="Spieler verknüpfen" if self.linked else "Externen Spieler eintragen")
+        self.session     = session
+        self.member_id   = member_id
+        self.member_name = member_name
+        self.cog         = cog
+        self.name_input = ui.TextInput(
+            label="In-Game-Name",
+            required=not self.linked,
+            max_length=50,
+            placeholder=(member_name if self.linked else "z. B. In-Game-Name des Spielers"),
+        )
+        self.add_item(self.name_input)
 
     async def on_submit(self, interaction: discord.Interaction):
-        await self.cog.complete_external_add(
-            interaction, self.msg_id, self.slot_index,
-            self.player_name.value.strip(), self.class_display, self.class_emoji,
+        await self.cog.complete_member_add(
+            interaction, self.session, self.member_id, self.member_name,
+            self.name_input.value.strip(),
         )
 
 
