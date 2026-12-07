@@ -27,6 +27,7 @@ Befehle (alle als Slash + Prefix nutzbar):
     aktualisieren <spiel> <name> <server> – Snapshot sofort neu ziehen
     debug <spiel> <name> <server>         – Rohdaten anzeigen (Kalibrierung)
     beitrittsdatum [member] [datum]       – Beitritt nachtragen/überschreiben
+    panel [channel]                       – Button-Panel (Selbstbedienung) posten
     geburtstagskanal [channel]            – Channel für Geburtstags-Posts (leer = aus)
     geburtstagsrolle [rolle]              – optionale Rolle am Geburtstag (leer = keine)
     geburtstagsnachricht hinzufügen <t>   – Vorlage ({mentions}) hinzufügen
@@ -62,7 +63,9 @@ from .providers.base import BaseProvider, CharacterRef, GameCharacter
 from .scheduler import RefreshScheduler
 from .storage import Store
 from .translate import ShugoTranslator
-from .views import ItemDetailView, OwnCharView, ProfileWizardView, VerifyTitleView
+from .views import (
+    ItemDetailView, OwnCharView, ProfilePanelView, ProfileWizardView, VerifyTitleView,
+)
 
 log = logging.getLogger("red.dark-cogs.herdenprofil")
 
@@ -95,6 +98,9 @@ class Herdenprofil(commands.Cog):
 
     async def cog_load(self) -> None:
         self.scheduler.start()
+        # Persistente Panel-View registrieren, damit die Buttons nach einem
+        # Neustart weiter funktionieren.
+        self.bot.add_view(ProfilePanelView(self))
 
     def cog_unload(self) -> None:
         self.scheduler.stop()
@@ -628,6 +634,52 @@ class Herdenprofil(commands.Cog):
                     await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
                     return
         await self._send_card(ctx, char, ephemeral=ephemeral)
+
+    # ── Button-Panel-Handler (immer privat) ───────────────────────────────────
+    async def panel_show_profile(self, interaction: discord.Interaction) -> None:
+        member = interaction.user
+        await self.store.ensure_joined_at(member)
+        data = await self.store.profile(member)
+        refs = await self.store.list_characters(member)
+        mains = await self.store.main_chars(member)
+        entries = []
+        for ref in refs:
+            snap = await self.store.get_snapshot(ref)
+            if snap is not None:
+                entries.append((snap, ref.verified, mains.get(ref.provider) == ref.char_id))
+        await interaction.response.send_message(
+            embed=E.server_profile(member, data, entries), ephemeral=True)
+
+    async def panel_edit_profile(self, interaction: discord.Interaction) -> None:
+        view = ProfileWizardView(self, interaction.user)
+        await view.load()
+        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+        view.message = await interaction.original_response()
+
+    async def panel_show_chars(self, interaction: discord.Interaction) -> None:
+        member = interaction.user
+        refs = await self.store.list_characters(member)
+        if not refs:
+            await interaction.response.send_message(embed=E.info(
+                "Keine Charaktere",
+                "Du hast noch keine Charaktere verknüpft – nutze **Profil bearbeiten**."),
+                ephemeral=True)
+            return
+        if len(refs) == 1:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                char = await self._char_from_ref(interaction.guild, refs[0])
+            except Exception as exc:  # noqa: BLE001
+                await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"),
+                                                ephemeral=True)
+                return
+            await interaction.followup.send(
+                ephemeral=True, **await self._card_message(char, interaction.guild))
+            return
+        snaps = await self.store.all_snapshots()
+        await interaction.response.send_message(
+            content="Welchen Charakter möchtest du sehen?",
+            view=OwnCharView(self, refs, snaps, member, ephemeral=True), ephemeral=True)
 
     @commands.hybrid_command(name="charsuche")
     @commands.guild_only()
@@ -1165,6 +1217,32 @@ class Herdenprofil(commands.Cog):
             when = f"<t:{int(datetime.fromisoformat(iso).timestamp())}:D>" if iso else "—"
             await ctx.send(embed=E.ok(f"Beitrittsdatum von {member.mention} aus Discord "
                                       f"übernommen: {when}."))
+
+    @admin.command(name="panel")
+    @app_commands.describe(channel="Ziel-Channel für das Button-Panel (leer = hier)")
+    async def admin_panel(self, ctx: commands.Context,
+                          channel: Optional[discord.TextChannel] = None) -> None:
+        """Button-Panel posten: Mein Profil / Profil bearbeiten / Meine Charaktere."""
+        channel = channel or ctx.channel
+        perms = channel.permissions_for(ctx.guild.me)
+        if not (perms.send_messages and perms.embed_links):
+            await ctx.send(embed=E.err(
+                f"Mir fehlt in {channel.mention} das Recht, Embeds zu senden."))
+            return
+        embed = E.info(
+            "🐄 Herdenprofil",
+            "Verwalte dein Profil bequem per Knopfdruck – die Antworten sieht **nur du**:\n\n"
+            "👤 **Mein Profil** – dein Server-Profil ansehen\n"
+            "📝 **Profil bearbeiten** – Infos, Geburtstag, Main-Charakter, Spiele & Chars\n"
+            "⚔️ **Meine Charaktere** – deine Charakterkarte(n) anzeigen\n\n"
+            "Fremde Profile/Chars: `/profil anzeigen @name` bzw. `/char @name`.")
+        try:
+            await channel.send(embed=embed, view=ProfilePanelView(self))
+        except discord.Forbidden:
+            await ctx.send(embed=E.err(f"Senden in {channel.mention} nicht erlaubt."))
+            return
+        await ctx.send(embed=E.ok(f"Panel in {channel.mention} gepostet. "
+                                  f"Tipp: Nachricht anpinnen."), ephemeral=True)
 
     @admin.command(name="aktualisieren")
     @app_commands.describe(spiel="z. B. aion2", name="Charaktername", server="Servername")

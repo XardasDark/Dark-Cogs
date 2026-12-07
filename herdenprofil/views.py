@@ -430,6 +430,41 @@ class OwnCharView(discord.ui.View):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Button-Panel (persistent) – Selbstbedienungs-Hub in einem Channel
+# ─────────────────────────────────────────────────────────────────────────────
+class ProfilePanelView(discord.ui.View):
+    """Dauerhaftes Panel: feste custom_ids + timeout=None, damit die Buttons auch
+    nach einem Bot-Neustart funktionieren (muss in cog_load via add_view
+    registriert werden). Alle Antworten sind privat (ephemeral)."""
+
+    def __init__(self, cog) -> None:
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild is None:
+            await interaction.response.send_message(
+                "Das geht nur auf einem Server.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Mein Profil", emoji="👤", style=discord.ButtonStyle.primary,
+                       custom_id="herdenprofil:panel:profile")
+    async def b_profile(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.cog.panel_show_profile(interaction)
+
+    @discord.ui.button(label="Profil bearbeiten", emoji="📝", style=discord.ButtonStyle.secondary,
+                       custom_id="herdenprofil:panel:edit")
+    async def b_edit(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.cog.panel_edit_profile(interaction)
+
+    @discord.ui.button(label="Meine Charaktere", emoji="⚔️", style=discord.ButtonStyle.secondary,
+                       custom_id="herdenprofil:panel:chars")
+    async def b_chars(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await self.cog.panel_show_chars(interaction)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Item-Details (Tooltip pro Item + Arcana-Detailkarte)
 # ─────────────────────────────────────────────────────────────────────────────
 class ItemDetailSelect(discord.ui.Select):
