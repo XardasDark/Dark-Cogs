@@ -4,7 +4,7 @@ cog.py – Haupt-Cog von Herdenprofil
 Befehle (alle als Slash + Prefix nutzbar):
 
   Mitglieder (/profil …)
-    anzeigen [member]                     – Server-Profil ansehen
+    anzeigen [member] [öffentlich]        – Server-Profil ansehen (privat/öffentlich)
     bearbeiten                            – Wizard (Infos, Geburtstag, Main, Chars …)
     geburtstag <datum>                    – Geburtstag setzen (TT.MM[.JJJJ])
     rufname / pronomen / bio              – optionale Freitext-Felder setzen
@@ -13,10 +13,11 @@ Befehle (alle als Slash + Prefix nutzbar):
     spiele <liste>                        – gespielte Spiele setzen (Komma-getrennt)
     verknüpfen <spiel> <name> <server>    – Charakter suchen & verknüpfen (+ Karte)
     entfernen <spiel> <name>              – Charakterverknüpfung lösen
-    chars [member]                        – verknüpfte Charaktere auflisten
+    chars [member] [öffentlich]           – verknüpfte Charaktere auflisten
 
   Jederzeit
-    /char <spiel> <name> <server>         – Charakterkarte rendern (on demand)
+    /char [member] [öffentlich]           – Charakterkarte(n) zeigen (eigene/fremde)
+    /charsuche <spiel> <name> <server>    – beliebigen Charakter rendern (on demand)
 
   Admin (/herdenprofil …, benötigt „Server verwalten")
     info                                  – Einstellungen & Status
@@ -202,8 +203,9 @@ class Herdenprofil(commands.Cog):
             return {"file": file, "view": view}
         return {"embed": E.character_fallback(char), "view": view}
 
-    async def _send_card(self, ctx: commands.Context, char: GameCharacter) -> None:
-        await ctx.send(**await self._card_message(char, ctx.guild))
+    async def _send_card(self, ctx: commands.Context, char: GameCharacter, *,
+                         ephemeral: bool = False) -> None:
+        await ctx.send(ephemeral=ephemeral, **await self._card_message(char, ctx.guild))
 
     async def _render_arcana_card(self, guild: discord.Guild, char: GameCharacter):
         """Rendert die Arcana-Detailkarte (Set + Skills) – lädt die Arcana-Details
@@ -380,9 +382,13 @@ class Herdenprofil(commands.Cog):
             await ctx.send_help(ctx.command)
 
     @profil.command(name="anzeigen")
-    @app_commands.describe(member="Wessen Profil? (leer = dein eigenes)")
-    async def profil_anzeigen(self, ctx: commands.Context, member: Optional[discord.Member] = None) -> None:
-        """Server-Profil ansehen."""
+    @app_commands.describe(member="Wessen Profil? (leer = dein eigenes)",
+                           öffentlich="Für alle sichtbar posten? (Standard: nur für dich)")
+    async def profil_anzeigen(self, ctx: commands.Context,
+                              member: Optional[discord.Member] = None,
+                              öffentlich: bool = False) -> None:
+        """Server-Profil ansehen (standardmäßig privat; öffentlich=an für alle)."""
+        eph = not öffentlich
         member = member or ctx.author
         # Beitrittsdatum rückwirkend nachtragen (falls noch keins gespeichert).
         await self.store.ensure_joined_at(member)
@@ -395,7 +401,7 @@ class Herdenprofil(commands.Cog):
             if snap is not None:
                 is_main = mains.get(ref.provider) == ref.char_id
                 entries.append((snap, ref.verified, is_main))
-        await ctx.send(embed=E.server_profile(member, data, entries))
+        await ctx.send(embed=E.server_profile(member, data, entries), ephemeral=eph)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
@@ -550,13 +556,17 @@ class Herdenprofil(commands.Cog):
         await ctx.send(embed=E.ok(f"Verknüpfung zu **{name}** gelöst."))
 
     @profil.command(name="chars")
-    @app_commands.describe(member="Wessen Charaktere? (leer = deine)")
-    async def profil_chars(self, ctx: commands.Context, member: Optional[discord.Member] = None) -> None:
-        """Verknüpfte Charaktere auflisten."""
+    @app_commands.describe(member="Wessen Charaktere? (leer = deine)",
+                           öffentlich="Für alle sichtbar posten? (Standard: nur für dich)")
+    async def profil_chars(self, ctx: commands.Context,
+                           member: Optional[discord.Member] = None,
+                           öffentlich: bool = False) -> None:
+        """Verknüpfte Charaktere auflisten (standardmäßig privat)."""
+        eph = not öffentlich
         member = member or ctx.author
         refs = await self.store.list_characters(member)
         if not refs:
-            await ctx.send(embed=E.info("Keine Charaktere", "Noch nichts verknüpft."))
+            await ctx.send(embed=E.info("Keine Charaktere", "Noch nichts verknüpft."), ephemeral=eph)
             return
         lines = []
         for ref in refs:
@@ -565,51 +575,59 @@ class Herdenprofil(commands.Cog):
                 lines.append(f"• **{snap.name}** – {snap.char_class or '?'} · {snap.server} ({ref.provider})")
             else:
                 lines.append(f"• `{ref.char_id[:12]}…` ({ref.provider}) – noch nicht geladen")
-        await ctx.send(embed=E.info(f"Charaktere von {member.display_name}", "\n".join(lines)))
+        await ctx.send(embed=E.info(f"Charaktere von {member.display_name}", "\n".join(lines)),
+                       ephemeral=eph)
 
     # ─────────────────────────────────────────────────────────────────────────
-    # /char – eigene Charaktere (Vorauswahl), /charsuche – beliebige
+    # /char – eigene ODER fremde Charaktere (privat/öffentlich), /charsuche – frei
     # ─────────────────────────────────────────────────────────────────────────
     @commands.hybrid_command(name="char")
     @commands.guild_only()
-    @app_commands.describe(charakter="Einer deiner Charaktere (leer = Auswahlmenü)")
-    @app_commands.autocomplete(charakter=_own_char_autocomplete)
-    async def char(self, ctx: commands.Context, *, charakter: Optional[str] = None) -> None:
-        """Deinen verknüpften Charakter anzeigen – mit Vorauswahl, kein Tippen nötig."""
-        refs = await self.store.list_characters(ctx.author)
-
-        # Konkreter Charakter gewählt (Autocomplete-Wert oder Name).
-        if charakter:
-            ref = await self._match_own_ref(refs, charakter)
-            if ref is None:
-                await ctx.send(embed=E.err(
-                    "Dieser Charakter ist nicht in deinem Profil. Für fremde Charaktere: `/charsuche`."))
-                return
-            await self._render_own(ctx, ref)
-            return
+    @app_commands.describe(member="Wessen Charaktere? (leer = deine eigenen)",
+                           öffentlich="Für alle sichtbar posten? (Standard: nur für dich)")
+    async def char(self, ctx: commands.Context, member: Optional[discord.Member] = None,
+                   öffentlich: bool = False) -> None:
+        """Verknüpften Charakter anzeigen – deinen oder den eines anderen Spielers
+        (standardmäßig privat; öffentlich=an für alle sichtbar)."""
+        eph = not öffentlich
+        target = member or ctx.author
+        refs = await self.store.list_characters(target)
 
         if not refs:
+            who = "Du hast" if target.id == ctx.author.id else f"{target.display_name} hat"
             await ctx.send(embed=E.info(
                 "Keine Charaktere",
-                "Füge welche über `/profil bearbeiten` hinzu – oder nutze `/charsuche`."))
+                f"{who} noch keine Charaktere verknüpft."), ephemeral=eph)
             return
         if len(refs) == 1:
-            await self._render_own(ctx, refs[0])
+            await self._render_own(ctx, refs[0], ephemeral=eph)
             return
 
-        # Mehrere → Auswahlmenü.
+        # Mehrere → Auswahlmenü (nur der Aufrufende darf wählen).
         snaps = await self.store.all_snapshots()
-        await ctx.send(content="Welchen Charakter möchtest du sehen?",
-                       view=OwnCharView(self, refs, snaps, ctx.author))
+        whose = "deine" if target.id == ctx.author.id else f"von {target.display_name}"
+        await ctx.send(content=f"Welchen Charakter {whose} möchtest du sehen?",
+                       view=OwnCharView(self, refs, snaps, ctx.author, ephemeral=eph),
+                       ephemeral=eph)
 
-    async def _render_own(self, ctx: commands.Context, ref: CharacterRef) -> None:
-        async with ctx.typing():
+    async def _render_own(self, ctx: commands.Context, ref: CharacterRef, *,
+                          ephemeral: bool = False) -> None:
+        if ctx.interaction is not None:
+            if not ctx.interaction.response.is_done():
+                await ctx.defer(ephemeral=ephemeral)
             try:
                 char = await self._char_from_ref(ctx.guild, ref)
             except Exception as exc:  # noqa: BLE001
-                await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
+                await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"), ephemeral=ephemeral)
                 return
-        await self._send_card(ctx, char)
+        else:
+            async with ctx.typing():
+                try:
+                    char = await self._char_from_ref(ctx.guild, ref)
+                except Exception as exc:  # noqa: BLE001
+                    await ctx.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
+                    return
+        await self._send_card(ctx, char, ephemeral=ephemeral)
 
     @commands.hybrid_command(name="charsuche")
     @commands.guild_only()

@@ -8,7 +8,7 @@ views.py – Interaktive Komponenten (Wizard, Modals, Select-Menüs)
   GamesView/Select    – Mehrfachauswahl der gespielten Spiele (nur freigeschaltete)
   AddCharGameView     – Spielauswahl vor dem Hinzufügen (nur freigeschaltete)
   RemoveCharView      – verknüpften Charakter entfernen
-  OwnCharView/Select  – /char: eigenen Charakter zum Rendern auswählen
+  OwnCharView/Select  – /char: Charakter (eigen/fremd) zum Rendern auswählen
 
 Alle Selects zeigen ausschließlich die auf dem Server freigeschalteten Spiele.
 """
@@ -386,41 +386,47 @@ class ProfileWizardView(discord.ui.View):
 # /char – eigene Charaktere auswählen
 # ─────────────────────────────────────────────────────────────────────────────
 class OwnCharSelect(discord.ui.Select):
-    def __init__(self, cog, refs: List[CharacterRef], snaps: dict) -> None:
+    def __init__(self, cog, refs: List[CharacterRef], snaps: dict, *,
+                 ephemeral: bool = False) -> None:
         self.cog = cog
         self.refs = refs
+        self.ephemeral = ephemeral
         options = []
         for r in refs[:25]:
             raw = snaps.get(r.key())
             char = GameCharacter.from_dict(raw) if raw else None
             options.append(discord.SelectOption(label=_ref_label(r, char),
                                                 value=f"{r.provider}|{r.char_id}"))
-        super().__init__(placeholder="Deinen Charakter wählen …",
+        super().__init__(placeholder="Charakter wählen …",
                          min_values=1, max_values=1, options=options)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(thinking=True)
+        await interaction.response.defer(thinking=True, ephemeral=self.ephemeral)
         provider, char_id = self.values[0].split("|", 1)
         ref = next((r for r in self.refs if r.provider == provider and r.char_id == char_id), None)
         if ref is None:
-            await interaction.followup.send(embed=E.err("Charakter nicht gefunden."))
+            await interaction.followup.send(embed=E.err("Charakter nicht gefunden."),
+                                            ephemeral=self.ephemeral)
             return
         try:
             char = await self.cog._char_from_ref(interaction.guild, ref)
         except Exception as exc:  # noqa: BLE001
-            await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"))
+            await interaction.followup.send(embed=E.err(f"Abruf fehlgeschlagen: {exc}"),
+                                            ephemeral=self.ephemeral)
             return
-        await interaction.followup.send(**await self.cog._card_message(char, interaction.guild))
+        await interaction.followup.send(
+            ephemeral=self.ephemeral, **await self.cog._card_message(char, interaction.guild))
 
 
 class OwnCharView(discord.ui.View):
-    def __init__(self, cog, refs: List[CharacterRef], snaps: dict, member: discord.Member) -> None:
+    def __init__(self, cog, refs: List[CharacterRef], snaps: dict,
+                 requester: discord.Member, *, ephemeral: bool = False) -> None:
         super().__init__(timeout=120)
-        self.member = member
-        self.add_item(OwnCharSelect(cog, refs, snaps))
+        self.requester = requester
+        self.add_item(OwnCharSelect(cog, refs, snaps, ephemeral=ephemeral))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        return interaction.user.id == self.member.id
+        return interaction.user.id == self.requester.id
 
 
 # ─────────────────────────────────────────────────────────────────────────────
