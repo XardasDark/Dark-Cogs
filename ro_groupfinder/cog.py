@@ -113,6 +113,7 @@ from .group_embed import (
     build_group_action_view,
     build_manage_view,
     build_manage_members_view,
+    build_member_add_slot_view,
     build_manage_slots_view,
     build_edit_view,
     build_join_slot_view,
@@ -341,6 +342,10 @@ class ROGroupFinder(commands.Cog):
                 slot["filled_by_ingame"] = member["ingame_name"]
                 slot["filled_class"]     = slot["display_name"]
                 slot["filled_emoji"]     = slot["emoji"]
+                # Nicht-Ersteller-Mitglieder werden per Name eingetragen (kein eigener
+                # Discord-Account) → als extern markieren, damit das Embed keine
+                # (falsche) Ersteller-Mention zeigt.
+                slot["filled_external"]  = not member["is_creator"]
 
         channel = interaction.guild.get_channel(state.channel_id)
         if not channel:
@@ -1074,6 +1079,8 @@ class ROGroupFinder(commands.Cog):
             "join_confirm":           self._handle_join_confirm,
             "join_cancel":            self._handle_join_cancel,
             "manage_members":         self._handle_manage_members,
+            "manage_member_add":      self._handle_manage_member_add,
+            "manage_member_add_slot": self._handle_manage_member_add_slot,
             "manage_slots":           self._handle_manage_slots,
             "manage_slot_add":        self._handle_manage_slot_add,
             "manage_slot_remove":     self._handle_manage_slot_remove,
@@ -1654,21 +1661,128 @@ class ROGroupFinder(commands.Cog):
             await interaction.response.defer()
             return
 
-        view = build_manage_members_view(group)
-        if not view.children:
+        embed = discord.Embed(
+            title="👥 Mitglieder verwalten",
+            description=(
+                "• **Entfernen:** Spieler aus der Gruppe nehmen.\n"
+                "• **➕ Spieler manuell eintragen:** externe Teilnehmer (z. B. ohne "
+                "Discord) auf einen freien Platz setzen, um diesen zu blocken."
+            ),
+            color=COLOR_OPEN,
+        )
+        await interaction.response.edit_message(
+            embed=embed, view=build_manage_members_view(group)
+        )
+
+    async def _handle_manage_member_add(
+        self, interaction: discord.Interaction, msg_id: int, parts: list
+    ) -> None:
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.defer()
+            return
+        if not await self._is_leader_or_admin(interaction, group):
+            await interaction.response.defer()
+            return
+
+        if not get_open_slots(group):
             await interaction.response.edit_message(
-                content="ℹ️ Es sind noch keine Mitglieder beigetreten.",
-                embed=None,
-                view=build_manage_view(group),
+                embed=discord.Embed(
+                    title="👥 Mitglieder verwalten",
+                    description="ℹ️ Es ist kein Platz mehr frei. Füge zuerst unter "
+                                "**🗂️ Plätze verwalten** einen Platz hinzu.",
+                    color=COLOR_OPEN,
+                ),
+                view=build_manage_members_view(group),
             )
             return
 
         embed = discord.Embed(
-            title="👥 Mitglieder verwalten",
-            description="Wähle einen Spieler zum Entfernen:",
+            title="➕ Spieler manuell eintragen",
+            description="Wähle den Platz, den der Spieler belegen soll.",
             color=COLOR_OPEN,
         )
-        await interaction.response.edit_message(embed=embed, view=view)
+        await interaction.response.edit_message(
+            embed=embed, view=build_member_add_slot_view(group)
+        )
+
+    async def _handle_manage_member_add_slot(
+        self, interaction: discord.Interaction, msg_id: int, parts: list
+    ) -> None:
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.defer()
+            return
+        if not await self._is_leader_or_admin(interaction, group):
+            await interaction.response.defer()
+            return
+
+        slot_index = int(interaction.data["values"][0])
+        slot       = next((s for s in group["slots"] if s["slot_index"] == slot_index), None)
+        if slot is None or slot.get("filled_by_id") is not None:
+            await interaction.response.send_message(
+                "❌ Dieser Platz ist nicht (mehr) frei.", ephemeral=True
+            )
+            return
+
+        await interaction.response.send_modal(
+            AddExternalMemberModal(msg_id, slot_index, self)
+        )
+
+    async def complete_external_add(
+        self,
+        interaction: discord.Interaction,
+        msg_id:      int,
+        slot_index:  int,
+        player_name: str,
+    ) -> None:
+        """Trägt einen manuell benannten Spieler (z. B. extern) auf einen Slot ein."""
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.send_message("❌ Gruppe nicht gefunden.", ephemeral=True)
+            return
+        if not player_name:
+            await interaction.response.send_message("⚠️ Bitte gib einen Namen ein.", ephemeral=True)
+            return
+
+        slot = next((s for s in group["slots"] if s["slot_index"] == slot_index), None)
+        if slot is None or slot.get("filled_by_id") is not None:
+            await interaction.response.send_message(
+                "❌ Dieser Platz ist nicht (mehr) frei.", ephemeral=True
+            )
+            return
+
+        # Externe Spieler haben keinen eigenen Discord-Account: Als Platzhalter-Owner
+        # dient der Gruppenführer (wie bei im Wizard vorbefüllten Mitgliedern), bei
+        # führungslosen Gruppen der eintragende Admin. Der angezeigte Name ist der
+        # eingegebene Spielername.
+        owner_id = group.get("creator_id") or interaction.user.id
+        success = fill_slot(
+            group        = group,
+            slot_index   = slot_index,
+            user_id      = owner_id,
+            username     = player_name,
+            ingame_name  = player_name,
+            filled_class = slot["display_name"],
+            filled_emoji = slot["emoji"],
+        )
+        if not success:
+            await interaction.response.send_message(
+                "❌ Der Platz konnte nicht belegt werden.", ephemeral=True
+            )
+            return
+        slot["filled_external"] = True
+
+        touch_group_activity(group)
+        save_group(interaction.guild_id, group)
+        await self._refresh_group_message(group)
+        await refresh_overview(self.bot, interaction.guild_id, group["channel_id"])
+
+        await interaction.response.send_message(
+            f"✅ **{player_name}** wurde auf Slot {slot_index + 1} "
+            f"({slot['emoji']} {slot['display_name']}) eingetragen.",
+            ephemeral=True,
+        )
 
     async def _handle_manage_remove_member(
         self, interaction: discord.Interaction, msg_id: int, parts: list
@@ -2980,6 +3094,29 @@ class WaitlistJoinModal(ui.Modal, title="Warteliste beitreten"):
         )
         await interaction.response.send_message(
             f"⏳ Du bist auf **Platz {position}** der Warteliste.", ephemeral=True
+        )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MANUELLER SPIELER-EINTRAG (externe Teilnehmer)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class AddExternalMemberModal(ui.Modal, title="Spieler manuell eintragen"):
+    player_name = ui.TextInput(
+        label="Name des Spielers",
+        placeholder="z. B. externer Teilnehmer / In-Game-Name",
+        max_length=50,
+    )
+
+    def __init__(self, msg_id: int, slot_index: int, cog: ROGroupFinder):
+        super().__init__()
+        self.msg_id     = msg_id
+        self.slot_index = slot_index
+        self.cog        = cog
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await self.cog.complete_external_add(
+            interaction, self.msg_id, self.slot_index, self.player_name.value.strip()
         )
 
 

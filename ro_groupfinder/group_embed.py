@@ -473,36 +473,75 @@ def build_transfer_view(group: Dict) -> ui.View:
 
 
 def build_manage_members_view(group: Dict) -> ui.View:
-    """Zeigt alle beigetretenen Mitglieder mit Entfernen-Buttons."""
+    """
+    Mitglieder verwalten: beigetretene Spieler entfernen und Spieler manuell
+    eintragen (z. B. externe Teilnehmer ohne Discord, um deren Platz zu blocken).
+    """
     view     = ui.View(timeout=120)
     msg_id   = str(group.get("message_id", ""))
     filled   = get_filled_slots(group)
+    open_cnt = len(get_open_slots(group))
 
-    if not filled:
-        return view   # Leer-View wenn keine Mitglieder
+    if filled:
+        remove_options = [
+            discord.SelectOption(
+                label=f"Slot {s['slot_index'] + 1}: {s.get('filled_by_ingame') or s.get('filled_by_name', '?')} ({s['display_name']})",
+                value=str(s["slot_index"]),
+            )
+            for s in filled[:25]
+        ]
+        view.add_item(ui.Select(
+            placeholder="Spieler entfernen...",
+            options=remove_options,
+            custom_id=f"manage_remove_member:{msg_id}",
+            row=0,
+        ))
 
-    remove_options = [
-        discord.SelectOption(
-            label=f"Slot {s['slot_index'] + 1}: {s.get('filled_by_ingame') or s.get('filled_by_name', '?')} ({s['display_name']})",
-            value=str(s["slot_index"]),
-        )
-        for s in filled[:25]
-    ]
-    remove_sel = ui.Select(
-        placeholder="Spieler entfernen...",
-        options=remove_options,
-        custom_id=f"manage_remove_member:{msg_id}",
-        row=0,
-    )
-    view.add_item(remove_sel)
+    # Manuell eintragen nur anbieten, wenn es überhaupt einen freien Platz gibt.
+    if open_cnt > 0:
+        view.add_item(ui.Button(
+            label="➕ Spieler manuell eintragen",
+            style=discord.ButtonStyle.success,
+            custom_id=f"manage_member_add:{msg_id}",
+            row=1,
+        ))
 
-    back_btn = ui.Button(
+    view.add_item(ui.Button(
         label="← Zurück",
         style=discord.ButtonStyle.secondary,
         custom_id=f"manage_back:{msg_id}",
         row=4,
-    )
-    view.add_item(back_btn)
+    ))
+    return view
+
+
+def build_member_add_slot_view(group: Dict) -> ui.View:
+    """Auswahl des offenen Slots, den ein manuell eingetragener Spieler belegt."""
+    view      = ui.View(timeout=120)
+    msg_id    = str(group.get("message_id", ""))
+    open_slots = get_open_slots(group)
+
+    if open_slots:
+        options = [
+            discord.SelectOption(
+                label=f"Slot {s['slot_index'] + 1}: {s['emoji']} {s['display_name']}"[:100],
+                value=str(s["slot_index"]),
+            )
+            for s in open_slots[:25]
+        ]
+        view.add_item(ui.Select(
+            placeholder="Welchen Platz soll der Spieler belegen?",
+            options=options,
+            custom_id=f"manage_member_add_slot:{msg_id}",
+            row=0,
+        ))
+
+    view.add_item(ui.Button(
+        label="← Zurück",
+        style=discord.ButtonStyle.secondary,
+        custom_id=f"manage_members:{msg_id}",
+        row=4,
+    ))
     return view
 
 
@@ -651,10 +690,15 @@ def _build_slot_lines(group: Dict) -> List[str]:
             ingame    = slot.get("filled_by_ingame", "")
             cls_e     = slot.get("filled_emoji", "")
             cls       = slot.get("filled_class", "")
-            # DC-Mention + Ingame-Name
-            mention   = f"<@{uid}>"
-            name_part = f" ({ingame})" if ingame else ""
-            lines.append(f"{emoji} **{name}**: {cls_e} {mention}{name_part}" + (f" *[{cls}]*" if cls and cls != ingame else ""))
+            if slot.get("filled_external"):
+                # Manuell eingetragener Spieler ohne Discord-Account: nur Name,
+                # keine (falsche) Mention des Platzhalter-Owners.
+                who = f"**{ingame}**" if ingame else "**(extern)**"
+            else:
+                # DC-Mention + Ingame-Name
+                name_part = f" ({ingame})" if ingame else ""
+                who = f"<@{uid}>{name_part}"
+            lines.append(f"{emoji} **{name}**: {cls_e} {who}" + (f" *[{cls}]*" if cls and cls != ingame else ""))
         else:
             lines.append(f"{emoji} **{name}**: *Offen*")
     return lines

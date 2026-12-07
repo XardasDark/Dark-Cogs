@@ -1237,6 +1237,7 @@ def reset_slots(slots: List[Dict]) -> List[Dict]:
             "filled_by_ingame": None,
             "filled_class":     None,
             "filled_emoji":     None,
+            "filled_external":  False,
         })
     return reset
 
@@ -1273,6 +1274,7 @@ def build_slot(
         "filled_by_ingame": None,
         "filled_class":    None,            # Klasse die der Beitretende angegeben hat
         "filled_emoji":    None,
+        "filled_external": False,           # manuell eingetragener Spieler ohne Discord-Account
     }
 
 
@@ -1320,6 +1322,7 @@ def clear_slot(group: Dict, slot_index: int) -> bool:
     slot["filled_by_ingame"] = None
     slot["filled_class"]    = None
     slot["filled_emoji"]    = None
+    slot["filled_external"] = False
     _update_status(group)
     return True
 
