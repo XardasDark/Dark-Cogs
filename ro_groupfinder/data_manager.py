@@ -524,6 +524,59 @@ def migrate_to_profiles() -> None:
         log.info("ro_groupfinder: %d Guild(s) auf Spiel-Profile migriert.", len(profiles))
 
 
+def migrate_class_roles() -> None:
+    """
+    Idempotente Nachrüstung des Mehrfachrollen-Feldes ``roles`` für Klassen in
+    bereits angewandten Spiel-Daten (copy-on-apply).
+
+    Presets werden kopiert, sobald ein Spiel angewandt wird – spätere Änderungen an
+    der gebündelten classes.json (z. B. „Kantor kann jetzt auch DD") erreichen diese
+    Kopien nicht. Diese Migration gleicht jede gespeicherte Klasse mit der Klasse
+    gleichen Keys aus dem Preset ihres ``game_key`` ab und übernimmt deren ``roles``,
+    sofern die gespeicherte Klasse noch keine eigenen gesetzt hat. Es werden nur
+    Rollen ergänzt, nie entfernt – bestehende Anpassungen bleiben erhalten.
+    """
+    preset_cache: Dict[str, Dict[str, List[str]]] = {}
+
+    def preset_role_map(game_key: Optional[str]) -> Dict[str, List[str]]:
+        """class_key → roles aus dem gebündelten Preset (gecacht)."""
+        if not game_key:
+            return {}
+        if game_key not in preset_cache:
+            preset = load_preset(game_key)
+            mapping: Dict[str, List[str]] = {}
+            for cls in (preset or {}).get("classes", []):
+                roles = cls.get("roles")
+                if isinstance(roles, list) and roles and cls.get("key"):
+                    mapping[cls["key"]] = [str(r) for r in roles]
+            preset_cache[game_key] = mapping
+        return preset_cache[game_key]
+
+    def backfill(game: Dict) -> bool:
+        """Ergänzt fehlende ``roles`` in game["classes"]; True, wenn geändert."""
+        role_map = preset_role_map(game.get("game_key"))
+        if not role_map:
+            return False
+        touched = False
+        for cls in game.get("classes", []):
+            if cls.get("roles"):
+                continue  # bereits eigene Rollen → nichts überschreiben
+            preset_roles = role_map.get(cls.get("key"))
+            if preset_roles:
+                cls["roles"] = list(preset_roles)
+                touched = True
+        return touched
+
+    games = load_games()
+    # Listen (nicht any()) – jeder Eintrag MUSS verarbeitet werden, kein Short-Circuit.
+    if any([backfill(game) for game in games.values()]):
+        save_games(games)
+
+    profiles = load_profiles()
+    if any([backfill(p) for plist in profiles.values() for p in plist]):
+        save_profiles(profiles)
+
+
 def _resolve_game(guild_id: Optional[int], channel_id: Optional[int] = None) -> Dict:
     """
     Liefert die effektiven Spiel-Daten für einen Kontext:

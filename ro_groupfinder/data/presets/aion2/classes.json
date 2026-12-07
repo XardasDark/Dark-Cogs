@@ -4,6 +4,7 @@
     "name":         "Templer",
     "emoji":        "🛡️",
     "default_role": "tank",
+    "roles":        ["tank", "dd"],
     "description":  "Schwer gepanzerter Nahkämpfer. Hält Aggro und schützt die Gruppe."
   },
   {
@@ -11,6 +12,7 @@
     "name":         "Gladiator",
     "emoji":        "⚔️",
     "default_role": "dd",
+    "roles":        ["dd", "tank"],
     "description":  "Nahkampf-DD mit hoher Dauer-DPS."
   },
   {
@@ -53,6 +55,7 @@
     "name":         "Kantor",
     "emoji":        "✨",
     "default_role": "support",
+    "roles":        ["support", "dd"],
     "description":  "Buff-Support mit Nahkampf-Anteil."
   }
 ]

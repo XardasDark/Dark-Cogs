@@ -25,7 +25,7 @@ from .constants import (
     SLOT_TYPE_FREE, SLOT_TYPE_ROLE, SLOT_TYPE_CLASS, ROLE_TYPES, COLOR_OPEN,
 )
 from .data_manager import (
-    get_guild_subscriptions, get_open_slots, load_classes,
+    class_roles, get_guild_subscriptions, get_open_slots, load_classes,
     resolve_goal_name, save_group,
 )
 from .notifications import _get_user, _send_dm
@@ -66,10 +66,11 @@ def match_reason(group: Dict, sub: Dict, class_map: Dict) -> Optional[str]:
             rk = s.get("role_key")
             if rk in sub_roles:
                 return f"Rolle: {_role_name(rk)}"
-            # Brücke: Klassen-Abo, dessen Standard-Rolle diesen Rollen-Slot trifft
+            # Brücke: Klassen-Abo, dessen Klasse diesen Rollen-Slot füllen kann
+            # (class_roles() berücksichtigt Mehrfachrollen, z. B. Kantor = Support/DD)
             for ck in sub_classes:
                 c = class_map.get(ck)
-                if c and c.get("default_role") == rk:
+                if c and rk in class_roles(c):
                     return f"{c['name']} (passt in Rolle {_role_name(rk)})"
 
         elif st == SLOT_TYPE_CLASS:
@@ -77,10 +78,12 @@ def match_reason(group: Dict, sub: Dict, class_map: Dict) -> Optional[str]:
             if ck in sub_classes:
                 c = class_map.get(ck)
                 return f"Klasse: {c['name'] if c else ck}"
-            # Brücke: Rollen-Abo trifft die Standard-Rolle der gesuchten Klasse
+            # Brücke: Rollen-Abo trifft eine der Rollen der gesuchten Klasse
             c = class_map.get(ck)
-            if c and c.get("default_role") in sub_roles:
-                return f"Rolle {_role_name(c['default_role'])} (Slot: {c['name']})"
+            if c:
+                hit = next((r for r in class_roles(c) if r in sub_roles), None)
+                if hit:
+                    return f"Rolle {_role_name(hit)} (Slot: {c['name']})"
 
     return None
 
