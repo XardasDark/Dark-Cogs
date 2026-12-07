@@ -43,6 +43,14 @@ HTTP_TIMEOUT = 20                   # Sekunden pro HTTP-Request
 MAX_RETRIES = 3                     # Backoff-Versuche bei 429/5xx
 
 # ─────────────────────────────────────────────────────────────────────────────
+# GEBURTSTAGE
+# ─────────────────────────────────────────────────────────────────────────────
+BIRTHDAY_TZ = "Europe/Berlin"       # Zeitzone, in der „heute" bestimmt wird
+BIRTHDAY_HOUR = 9                   # Ab dieser Uhrzeit (lokal) wird gepostet
+BIRTHDAY_TICK_SECONDS = 600         # Wie oft geprüft wird, ob der Tagespost fällig ist
+DEFAULT_BIRTHDAY_MESSAGE = "🎂 Alles Gute zum Geburtstag, {mentions}! 🎉"
+
+# ─────────────────────────────────────────────────────────────────────────────
 # EMBED-FARBEN
 # ─────────────────────────────────────────────────────────────────────────────
 COLOR_BRAND = 0x9A7CE0    # Amethyst – Marke/Erfolg

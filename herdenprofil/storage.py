@@ -36,6 +36,23 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _parse_birthday(value: Optional[str]) -> Optional[Tuple[int, int]]:
+    """Zerlegt einen gespeicherten Geburtstag ("TT.MM" oder "TT.MM.JJJJ") in
+    (Tag, Monat). Gibt None zurück, wenn das Format nicht passt."""
+    if not value:
+        return None
+    parts = str(value).split(".")
+    if len(parts) < 2:
+        return None
+    try:
+        day, month = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if 1 <= day <= 31 and 1 <= month <= 12:
+        return day, month
+    return None
+
+
 class Store:
     """Dünne async-Zugriffsschicht auf Reds Config."""
 
@@ -51,6 +68,12 @@ class Store:
             # Auto-Leaderboards: {provider_key: {channel_id, interval_minutes,
             #                     sort, message_id, last_posted}}
             leaderboards={},
+            # Geburtstags-Ankündigungen
+            birthday_channel=None,       # Channel-ID oder None (= aus)
+            birthday_role=None,          # Rollen-ID oder None (= nur Ankündigung)
+            birthday_message=None,       # Vorlage ({mentions}) oder None (= Standard)
+            birthday_last_run=None,      # "JJJJ-MM-TT" des letzten Tagesdurchlaufs
+            birthday_role_holders=[],    # user_ids, die aktuell die Rolle von uns tragen
         )
         self.config.register_member(
             birthday=None,
@@ -217,3 +240,36 @@ class Store:
                 lbs[provider]["last_posted"] = time.time()
                 if message_id is not None:
                     lbs[provider]["message_id"] = message_id
+
+    # ── Geburtstage ───────────────────────────────────────────────────────────
+    async def birthday_config(self, guild: discord.Guild) -> Dict[str, Any]:
+        data = await self.config.guild(guild).all()
+        return {k: data.get(k) for k in (
+            "birthday_channel", "birthday_role", "birthday_message",
+            "birthday_last_run", "birthday_role_holders")}
+
+    async def set_birthday_channel(self, guild: discord.Guild, channel_id: Optional[int]) -> None:
+        await self.config.guild(guild).birthday_channel.set(channel_id)
+
+    async def set_birthday_role(self, guild: discord.Guild, role_id: Optional[int]) -> None:
+        await self.config.guild(guild).birthday_role.set(role_id)
+
+    async def set_birthday_message(self, guild: discord.Guild, text: Optional[str]) -> None:
+        await self.config.guild(guild).birthday_message.set(text)
+
+    async def set_birthday_last_run(self, guild: discord.Guild, day_key: str) -> None:
+        await self.config.guild(guild).birthday_last_run.set(day_key)
+
+    async def set_birthday_role_holders(self, guild: discord.Guild, user_ids: List[int]) -> None:
+        await self.config.guild(guild).birthday_role_holders.set(list(user_ids))
+
+    async def members_with_birthday(self, guild: discord.Guild,
+                                    targets: set) -> List[int]:
+        """User-IDs aller Mitglieder, deren (Tag, Monat) in `targets` liegt."""
+        out: List[int] = []
+        all_members = await self.config.all_members(guild)
+        for user_id, mdata in all_members.items():
+            dm = _parse_birthday(mdata.get("birthday"))
+            if dm is not None and dm in targets:
+                out.append(user_id)
+        return out

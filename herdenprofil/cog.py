@@ -21,13 +21,19 @@ Befehle (alle als Slash + Prefix nutzbar):
     spiel <key> <an|aus>                  – Provider aktivieren/deaktivieren
     aktualisieren <spiel> <name> <server> – Snapshot sofort neu ziehen
     debug <spiel> <name> <server>         – Rohdaten anzeigen (Kalibrierung)
+    geburtstagskanal [channel]            – Channel für Geburtstags-Posts (leer = aus)
+    geburtstagsrolle [rolle]              – optionale Rolle am Geburtstag (leer = keine)
+    geburtstagsnachricht [text]           – Vorlage ({mentions}); leer = Standard
+    geburtstagstest                       – Durchlauf für heute sofort ausführen
 """
 
 from __future__ import annotations
 
 import asyncio
+import calendar
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 import discord
@@ -676,6 +682,86 @@ class Herdenprofil(commands.Cog):
             return
         await self.store.touch_leaderboard(guild, provider_key, message_id=new_id)
 
+    # ── Geburtstage: täglicher Durchlauf ──────────────────────────────────────
+    def _now_birthday_tz(self) -> datetime:
+        """Jetzt in der konfigurierten Zeitzone (Fallback: UTC)."""
+        try:
+            import pytz
+            return datetime.now(pytz.timezone(C.BIRTHDAY_TZ))
+        except Exception:  # noqa: BLE001 – ohne pytz einfach UTC
+            return datetime.now(timezone.utc)
+
+    async def _post_due_birthdays(self) -> None:
+        """Vom Scheduler aufgerufen: einmal pro Tag (ab BIRTHDAY_HOUR) je Gilde."""
+        now = self._now_birthday_tz()
+        if now.hour < C.BIRTHDAY_HOUR:
+            return
+        today_key = now.strftime("%Y-%m-%d")
+        targets = _birthday_targets(now)
+        all_guilds = await self.config.all_guilds()
+        for guild_id, gdata in all_guilds.items():
+            # Ohne Channel gibt es nichts anzukündigen – aber eine gesetzte Rolle
+            # muss trotzdem täglich aufgeräumt werden.
+            if not gdata.get("birthday_channel") and not gdata.get("birthday_role"):
+                continue
+            if gdata.get("birthday_last_run") == today_key:
+                continue
+            guild = self.bot.get_guild(guild_id)
+            if guild is None:
+                continue
+            try:
+                await self._run_birthday_for_guild(guild, targets)
+            except Exception:  # noqa: BLE001
+                log.exception("Geburtstags-Durchlauf fehlgeschlagen (%s)", guild_id)
+            await self.store.set_birthday_last_run(guild, today_key)
+
+    async def _run_birthday_for_guild(self, guild: discord.Guild, targets: set) -> None:
+        """Rolle gestriger Träger entfernen, heutige Geburtstagskinder beglücken
+        (Rolle + Ankündigung). Setzt NICHT last_run (macht der Aufrufer)."""
+        cfg = await self.store.birthday_config(guild)
+        channel = guild.get_channel(int(cfg.get("birthday_channel") or 0) or 0)
+        role_id = cfg.get("birthday_role")
+        role = guild.get_role(int(role_id)) if role_id else None
+
+        ids = await self.store.members_with_birthday(guild, targets)
+        members = [m for m in (guild.get_member(uid) for uid in ids) if m is not None]
+        today_ids = {m.id for m in members}
+
+        # Rolle verwalten: gestrige Träger ohne Geburtstag entfernen, heutige setzen.
+        if role is not None:
+            holders = set(cfg.get("birthday_role_holders") or [])
+            for uid in holders - today_ids:
+                m = guild.get_member(uid)
+                if m is not None and role in m.roles:
+                    try:
+                        await m.remove_roles(role, reason="Geburtstag vorbei")
+                    except discord.HTTPException:
+                        log.warning("Konnte Geburtstagsrolle nicht von %s entfernen", uid)
+            for m in members:
+                if role not in m.roles:
+                    try:
+                        await m.add_roles(role, reason="Geburtstag 🎂")
+                    except discord.HTTPException:
+                        log.warning("Konnte Geburtstagsrolle nicht an %s vergeben", m.id)
+            await self.store.set_birthday_role_holders(guild, list(today_ids))
+
+        # Ankündigung (nur wenn heute jemand Geburtstag hat und ein Channel da ist).
+        if members and channel is not None:
+            template = cfg.get("birthday_message") or C.DEFAULT_BIRTHDAY_MESSAGE
+            mentions = " ".join(m.mention for m in members)
+            content = (template.replace("{mentions}", mentions)
+                       if "{mentions}" in template else f"{template}\n{mentions}")
+            try:
+                await channel.send(
+                    content=content,
+                    allowed_mentions=discord.AllowedMentions(users=True, roles=False,
+                                                             everyone=False))
+            except discord.Forbidden:
+                log.warning("Keine Berechtigung für Geburtstags-Post in #%s",
+                            getattr(channel, "name", "?"))
+            except discord.HTTPException:
+                log.exception("Geburtstags-Post fehlgeschlagen")
+
     # ─────────────────────────────────────────────────────────────────────────
     # /herdenprofil (Admin)
     # ─────────────────────────────────────────────────────────────────────────
@@ -713,6 +799,14 @@ class Herdenprofil(commands.Cog):
                 lines.append(f"**{provider_name(pkey)}** → {ch.mention if ch else '—'} "
                              f"alle {cfg.get('interval_minutes')} min ({sort_label})")
             embed.add_field(name="Auto-Leaderboards", value="\n".join(lines), inline=False)
+
+        bday_ch = ctx.guild.get_channel(int(s.get("birthday_channel") or 0) or 0)
+        bday_role = ctx.guild.get_role(int(s.get("birthday_role") or 0) or 0)
+        if bday_ch or bday_role:
+            parts = [f"Channel: {bday_ch.mention if bday_ch else '—'}",
+                     f"Rolle: {bday_role.mention if bday_role else '—'}",
+                     f"Postzeit: ~{C.BIRTHDAY_HOUR}:00 {C.BIRTHDAY_TZ}"]
+            embed.add_field(name="Geburtstage", value="\n".join(parts), inline=False)
         await ctx.send(embed=embed)
 
     @admin.command(name="intervall")
@@ -812,6 +906,75 @@ class Herdenprofil(commands.Cog):
         else:
             await ctx.send(embed=E.err(f"Für **{provider_name(key)}** war kein Auto-Leaderboard aktiv."))
 
+    @admin.command(name="geburtstagskanal")
+    @app_commands.describe(channel="Channel für Geburtstags-Ankündigungen (leer = deaktivieren)")
+    async def admin_bday_channel(self, ctx: commands.Context,
+                                 channel: Optional[discord.TextChannel] = None) -> None:
+        """Channel für Geburtstags-Ankündigungen setzen (oder deaktivieren)."""
+        if channel is None:
+            await self.store.set_birthday_channel(ctx.guild, None)
+            await ctx.send(embed=E.ok("Geburtstags-Ankündigungen deaktiviert."))
+            return
+        perms = channel.permissions_for(ctx.guild.me)
+        if not perms.send_messages:
+            await ctx.send(embed=E.err(
+                f"Mir fehlt in {channel.mention} das Recht, Nachrichten zu senden."))
+            return
+        await self.store.set_birthday_channel(ctx.guild, channel.id)
+        await ctx.send(embed=E.ok(
+            f"Geburtstags-Ankündigungen erscheinen jetzt in {channel.mention} "
+            f"(täglich ab ~{C.BIRTHDAY_HOUR}:00 Uhr {C.BIRTHDAY_TZ})."))
+
+    @admin.command(name="geburtstagsrolle")
+    @app_commands.describe(rolle="Rolle, die Geburtstagskinder am Tag erhalten (leer = keine)")
+    async def admin_bday_role(self, ctx: commands.Context,
+                              rolle: Optional[discord.Role] = None) -> None:
+        """Optionale Geburtstagsrolle setzen (am Folgetag automatisch entfernt)."""
+        if rolle is None:
+            await self.store.set_birthday_role(ctx.guild, None)
+            await ctx.send(embed=E.ok("Keine Geburtstagsrolle mehr – es wird nur angekündigt."))
+            return
+        me = ctx.guild.me
+        if not me.guild_permissions.manage_roles:
+            await ctx.send(embed=E.err("Mir fehlt das Recht ‚Rollen verwalten‘."))
+            return
+        if rolle.is_default() or rolle.managed:
+            await ctx.send(embed=E.err("Diese Rolle kann nicht manuell vergeben werden."))
+            return
+        if rolle >= me.top_role:
+            await ctx.send(embed=E.err(
+                f"{rolle.mention} liegt über meiner höchsten Rolle – ich kann sie nicht vergeben."))
+            return
+        await self.store.set_birthday_role(ctx.guild, rolle.id)
+        await ctx.send(embed=E.ok(
+            f"Geburtstagsrolle gesetzt: {rolle.mention}. Sie wird am Geburtstag vergeben "
+            f"und am Folgetag wieder entfernt."))
+
+    @admin.command(name="geburtstagsnachricht")
+    @app_commands.describe(text="Vorlage; {mentions} wird durch die Erwähnungen ersetzt (leer = Standard)")
+    async def admin_bday_message(self, ctx: commands.Context, *,
+                                 text: Optional[str] = None) -> None:
+        """Vorlage der Geburtstags-Nachricht setzen (oder auf Standard zurücksetzen)."""
+        value = text.strip() if text else None
+        await self.store.set_birthday_message(ctx.guild, value)
+        if value:
+            await ctx.send(embed=E.ok(f"Geburtstags-Nachricht gesetzt:\n{value}"))
+        else:
+            await ctx.send(embed=E.ok(
+                f"Standard-Nachricht aktiv:\n{C.DEFAULT_BIRTHDAY_MESSAGE}"))
+
+    @admin.command(name="geburtstagstest")
+    async def admin_bday_test(self, ctx: commands.Context) -> None:
+        """Geburtstags-Durchlauf für heute sofort ausführen (ignoriert Uhrzeit)."""
+        cfg = await self.store.birthday_config(ctx.guild)
+        if not cfg.get("birthday_channel") and not cfg.get("birthday_role"):
+            await ctx.send(embed=E.err(
+                "Weder Channel noch Rolle gesetzt. Zuerst `/herdenprofil geburtstagskanal`."))
+            return
+        now = self._now_birthday_tz()
+        await self._run_birthday_for_guild(ctx.guild, _birthday_targets(now))
+        await ctx.send(embed=E.ok("Geburtstags-Durchlauf für heute ausgeführt."))
+
     @admin.command(name="aktualisieren")
     @app_commands.describe(spiel="z. B. aion2", name="Charaktername", server="Servername")
     async def admin_aktualisieren(self, ctx: commands.Context, spiel: str, name: str, *, server: str) -> None:
@@ -857,6 +1020,15 @@ class Herdenprofil(commands.Cog):
             f"pet={bool(char.pet)} wings={bool(char.wings)}\nportrait={char.portrait_url!r}"
         )
         await ctx.send(f"```\n{summary[:1800]}\n```")
+
+
+def _birthday_targets(now: datetime) -> set:
+    """(Tag, Monat)-Tupel, die „heute" als Geburtstag zählen. In Nicht-Schalt-
+    jahren wird der 29.02. am 28.02. mitgefeiert."""
+    targets = {(now.day, now.month)}
+    if now.month == 2 and now.day == 28 and not calendar.isleap(now.year):
+        targets.add((29, 2))
+    return targets
 
 
 def _looks_like_date(value: str) -> bool:
