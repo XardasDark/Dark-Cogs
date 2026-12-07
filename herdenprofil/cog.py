@@ -56,6 +56,10 @@ from .views import ItemDetailView, OwnCharView, ProfileWizardView, VerifyTitleVi
 
 log = logging.getLogger("red.dark-cogs.herdenprofil")
 
+# Längliches Geburtstags-Banner (transparent), wird unter der Ankündigung angehängt.
+from pathlib import Path as _Path
+BIRTHDAY_BANNER = _Path(__file__).parent / "assets" / "birthday_banner.png"
+
 
 class Herdenprofil(commands.Cog):
     """🐄 Herdenprofil – Server- & Charakterprofile für Gildenmitglieder."""
@@ -751,11 +755,18 @@ class Herdenprofil(commands.Cog):
             mentions = " ".join(m.mention for m in members)
             content = (template.replace("{mentions}", mentions)
                        if "{mentions}" in template else f"{template}\n{mentions}")
+            # Banner anhängen (falls vorhanden und Datei-Recht da) – erscheint als
+            # länglicher „Footer" direkt unter dem Text, Pings bleiben erhalten.
+            kwargs = {
+                "content": content,
+                "allowed_mentions": discord.AllowedMentions(
+                    users=True, roles=False, everyone=False),
+            }
+            perms = channel.permissions_for(guild.me)
+            if perms.attach_files and BIRTHDAY_BANNER.is_file():
+                kwargs["file"] = discord.File(str(BIRTHDAY_BANNER), filename="birthday.png")
             try:
-                await channel.send(
-                    content=content,
-                    allowed_mentions=discord.AllowedMentions(users=True, roles=False,
-                                                             everyone=False))
+                await channel.send(**kwargs)
             except discord.Forbidden:
                 log.warning("Keine Berechtigung für Geburtstags-Post in #%s",
                             getattr(channel, "name", "?"))
