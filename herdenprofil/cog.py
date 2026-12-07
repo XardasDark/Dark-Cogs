@@ -23,7 +23,10 @@ Befehle (alle als Slash + Prefix nutzbar):
     debug <spiel> <name> <server>         – Rohdaten anzeigen (Kalibrierung)
     geburtstagskanal [channel]            – Channel für Geburtstags-Posts (leer = aus)
     geburtstagsrolle [rolle]              – optionale Rolle am Geburtstag (leer = keine)
-    geburtstagsnachricht [text]           – Vorlage ({mentions}); leer = Standard
+    geburtstagsnachricht hinzufügen <t>   – Vorlage ({mentions}) hinzufügen
+    geburtstagsnachricht liste            – alle Vorlagen anzeigen
+    geburtstagsnachricht entfernen <nr>   – Vorlage per Nummer entfernen
+    geburtstagsnachricht standard         – alle löschen (zurück zum Standard)
     geburtstagstest                       – Durchlauf für heute sofort ausführen
 """
 
@@ -32,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import calendar
 import logging
+import random
 import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
@@ -751,7 +755,8 @@ class Herdenprofil(commands.Cog):
 
         # Ankündigung (nur wenn heute jemand Geburtstag hat und ein Channel da ist).
         if members and channel is not None:
-            template = cfg.get("birthday_message") or C.DEFAULT_BIRTHDAY_MESSAGE
+            templates = cfg.get("birthday_messages") or [C.DEFAULT_BIRTHDAY_MESSAGE]
+            template = random.choice(templates)
             mentions = " ".join(m.mention for m in members)
             content = (template.replace("{mentions}", mentions)
                        if "{mentions}" in template else f"{template}\n{mentions}")
@@ -814,8 +819,11 @@ class Herdenprofil(commands.Cog):
         bday_ch = ctx.guild.get_channel(int(s.get("birthday_channel") or 0) or 0)
         bday_role = ctx.guild.get_role(int(s.get("birthday_role") or 0) or 0)
         if bday_ch or bday_role:
+            n_msgs = len(s.get("birthday_messages") or [])
+            msg_info = f"{n_msgs} eigene (zufällig)" if n_msgs else "Standard"
             parts = [f"Channel: {bday_ch.mention if bday_ch else '—'}",
                      f"Rolle: {bday_role.mention if bday_role else '—'}",
+                     f"Nachrichten: {msg_info}",
                      f"Postzeit: ~{C.BIRTHDAY_HOUR}:00 {C.BIRTHDAY_TZ}"]
             embed.add_field(name="Geburtstage", value="\n".join(parts), inline=False)
         await ctx.send(embed=embed)
@@ -961,18 +969,58 @@ class Herdenprofil(commands.Cog):
             f"Geburtstagsrolle gesetzt: {rolle.mention}. Sie wird am Geburtstag vergeben "
             f"und am Folgetag wieder entfernt."))
 
-    @admin.command(name="geburtstagsnachricht")
-    @app_commands.describe(text="Vorlage; {mentions} wird durch die Erwähnungen ersetzt (leer = Standard)")
-    async def admin_bday_message(self, ctx: commands.Context, *,
-                                 text: Optional[str] = None) -> None:
-        """Vorlage der Geburtstags-Nachricht setzen (oder auf Standard zurücksetzen)."""
-        value = text.strip() if text else None
-        await self.store.set_birthday_message(ctx.guild, value)
-        if value:
-            await ctx.send(embed=E.ok(f"Geburtstags-Nachricht gesetzt:\n{value}"))
-        else:
-            await ctx.send(embed=E.ok(
-                f"Standard-Nachricht aktiv:\n{C.DEFAULT_BIRTHDAY_MESSAGE}"))
+    @admin.group(name="geburtstagsnachricht", invoke_without_command=True)
+    async def admin_bday_message(self, ctx: commands.Context) -> None:
+        """Geburtstags-Nachrichten verwalten (zufällige Auswahl pro Geburtstag)."""
+        if ctx.invoked_subcommand is None:
+            await ctx.send_help(ctx.command)
+
+    @admin_bday_message.command(name="hinzufügen", aliases=["add"])
+    @app_commands.describe(text="Vorlage; {mentions} wird durch die Erwähnungen ersetzt")
+    async def admin_bday_message_add(self, ctx: commands.Context, *, text: str) -> None:
+        """Eine Geburtstags-Vorlage hinzufügen."""
+        value = text.strip()
+        if not value:
+            await ctx.send(embed=E.err("Bitte einen Text angeben."))
+            return
+        count = await self.store.add_birthday_message(ctx.guild, value)
+        hint = "" if "{mentions}" in value else ("\n\nℹ️ Ohne `{mentions}` werden die "
+                                                 "Erwähnungen automatisch angehängt.")
+        await ctx.send(embed=E.ok(
+            f"Vorlage #{count} hinzugefügt:\n{value}{hint}"))
+
+    @admin_bday_message.command(name="liste", aliases=["list"])
+    async def admin_bday_message_list(self, ctx: commands.Context) -> None:
+        """Alle Geburtstags-Vorlagen anzeigen."""
+        msgs = await self.store.birthday_messages(ctx.guild)
+        if not msgs:
+            await ctx.send(embed=E.info(
+                "Geburtstags-Nachrichten",
+                f"Keine eigenen Vorlagen – es wird die Standard-Nachricht genutzt:\n"
+                f"{C.DEFAULT_BIRTHDAY_MESSAGE}"))
+            return
+        lines = "\n".join(f"**{i}.** {m}" for i, m in enumerate(msgs, start=1))
+        await ctx.send(embed=E.info(
+            f"Geburtstags-Nachrichten ({len(msgs)})",
+            f"{lines}\n\nBeim Geburtstag wird zufällig eine davon gewählt."))
+
+    @admin_bday_message.command(name="entfernen", aliases=["del", "remove"])
+    @app_commands.describe(nummer="Nummer aus der Liste (`/herdenprofil geburtstagsnachricht liste`)")
+    async def admin_bday_message_del(self, ctx: commands.Context, nummer: int) -> None:
+        """Eine Geburtstags-Vorlage per Nummer entfernen."""
+        removed = await self.store.remove_birthday_message(ctx.guild, nummer)
+        if removed is None:
+            await ctx.send(embed=E.err(f"Keine Vorlage mit Nummer {nummer}."))
+            return
+        await ctx.send(embed=E.ok(f"Vorlage entfernt:\n{removed}"))
+
+    @admin_bday_message.command(name="standard", aliases=["reset"])
+    async def admin_bday_message_reset(self, ctx: commands.Context) -> None:
+        """Alle eigenen Vorlagen löschen – zurück zur Standard-Nachricht."""
+        await self.store.clear_birthday_messages(ctx.guild)
+        await ctx.send(embed=E.ok(
+            f"Alle Vorlagen gelöscht. Es gilt wieder die Standard-Nachricht:\n"
+            f"{C.DEFAULT_BIRTHDAY_MESSAGE}"))
 
     @admin.command(name="geburtstagstest")
     async def admin_bday_test(self, ctx: commands.Context) -> None:

@@ -71,7 +71,7 @@ class Store:
             # Geburtstags-Ankündigungen
             birthday_channel=None,       # Channel-ID oder None (= aus)
             birthday_role=None,          # Rollen-ID oder None (= nur Ankündigung)
-            birthday_message=None,       # Vorlage ({mentions}) oder None (= Standard)
+            birthday_messages=[],        # Liste von Vorlagen ({mentions}); leer = Standard
             birthday_last_run=None,      # "JJJJ-MM-TT" des letzten Tagesdurchlaufs
             birthday_role_holders=[],    # user_ids, die aktuell die Rolle von uns tragen
         )
@@ -245,7 +245,7 @@ class Store:
     async def birthday_config(self, guild: discord.Guild) -> Dict[str, Any]:
         data = await self.config.guild(guild).all()
         return {k: data.get(k) for k in (
-            "birthday_channel", "birthday_role", "birthday_message",
+            "birthday_channel", "birthday_role", "birthday_messages",
             "birthday_last_run", "birthday_role_holders")}
 
     async def set_birthday_channel(self, guild: discord.Guild, channel_id: Optional[int]) -> None:
@@ -254,8 +254,24 @@ class Store:
     async def set_birthday_role(self, guild: discord.Guild, role_id: Optional[int]) -> None:
         await self.config.guild(guild).birthday_role.set(role_id)
 
-    async def set_birthday_message(self, guild: discord.Guild, text: Optional[str]) -> None:
-        await self.config.guild(guild).birthday_message.set(text)
+    async def birthday_messages(self, guild: discord.Guild) -> List[str]:
+        return await self.config.guild(guild).birthday_messages()
+
+    async def add_birthday_message(self, guild: discord.Guild, text: str) -> int:
+        """Fügt eine Vorlage hinzu und gibt die neue Gesamtanzahl zurück."""
+        async with self.config.guild(guild).birthday_messages() as msgs:
+            msgs.append(text)
+            return len(msgs)
+
+    async def remove_birthday_message(self, guild: discord.Guild, index: int) -> Optional[str]:
+        """Entfernt die Vorlage an 1-basiertem Index. Gibt den Text zurück (oder None)."""
+        async with self.config.guild(guild).birthday_messages() as msgs:
+            if 1 <= index <= len(msgs):
+                return msgs.pop(index - 1)
+        return None
+
+    async def clear_birthday_messages(self, guild: discord.Guild) -> None:
+        await self.config.guild(guild).birthday_messages.set([])
 
     async def set_birthday_last_run(self, guild: discord.Guild, day_key: str) -> None:
         await self.config.guild(guild).birthday_last_run.set(day_key)
