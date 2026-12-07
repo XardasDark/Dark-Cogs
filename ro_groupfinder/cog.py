@@ -1985,12 +1985,38 @@ class ROGroupFinder(commands.Cog):
         # WICHTIG: Zuerst (schnell) auf die Modal-Interaction antworten – die
         # langsamen Netzwerk-Updates danach, sonst läuft das 3-Sekunden-Fenster der
         # Interaction ab (Fehler 10062 "Unknown interaction").
+        #
+        # Das ursprüngliche (ephemere) Menü wird direkt zurückgesetzt: Gibt es noch
+        # freie Plätze, erscheint wieder die Slot-Auswahl, sodass sofort ein weiterer
+        # Spieler eingetragen werden kann (ohne Rest-Auswahl des vorigen Spielers).
         who   = f"<@{member_id}>" if linked else f"**{ingame}**"
         label = f"{class_emoji or slot['emoji']} {class_display or slot['display_name']}"
-        await interaction.response.send_message(
-            f"✅ {who} ({label}) wurde auf Slot {slot_index + 1} eingetragen.",
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
+        note  = f"✅ {who} ({label}) wurde auf Slot {slot_index + 1} eingetragen."
+
+        if get_open_slots(group):
+            embed = discord.Embed(
+                title="➕ Spieler manuell eintragen",
+                description=note + "\n\nWähle den nächsten Platz, um einen weiteren "
+                                   "Spieler einzutragen.",
+                color=COLOR_OPEN,
+            )
+            view = build_member_add_slot_view(group)
+        else:
+            embed = discord.Embed(
+                title="👥 Mitglieder verwalten",
+                description=note + "\n\nℹ️ Alle Plätze sind jetzt belegt.",
+                color=COLOR_OPEN,
+            )
+            view = build_manage_members_view(group)
+
+        await interaction.response.edit_message(embed=embed, view=view)
+
+        # Im Forum-Thread ankündigen – verknüpfte Mitglieder werden dabei gepingt und
+        # dem Thread als Teilnehmer hinzugefügt (wie bei einer normalen Anmeldung);
+        # externe Spieler werden nur namentlich genannt (kein Ping).
+        await notify_join_in_forum(
+            self.bot, group, member_id if linked else None,
+            ingame_name=ingame, class_display=class_display, class_emoji=class_emoji,
         )
 
         await self._refresh_group_message(group)

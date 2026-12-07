@@ -126,19 +126,21 @@ async def create_forum_post(bot, group: Dict) -> Optional[int]:
 async def notify_join_in_forum(
     bot,
     group:         Dict,
-    user_id:       int,
+    user_id:       Optional[int],
     *,
     ingame_name:   Optional[str] = None,
     class_display: Optional[str] = None,
     class_emoji:   Optional[str] = None,
 ) -> None:
     """
-    Pingt einen neu beigetretenen Spieler im Forum-Thread der Gruppe.
+    Kündigt einen neu beigetretenen Spieler im Forum-Thread der Gruppe an.
 
-    Der Ping erzeugt eine Benachrichtigung, die den Spieler direkt in DIESEN
-    Thread führt, so findet er den richtigen Diskussionsbeitrag sofort, auch
-    wenn es viele Beiträge gibt. Zudem wird er dem Thread als Teilnehmer
-    hinzugefügt.
+    Ist ``user_id`` gesetzt (echtes Discord-Mitglied), wird gepingt: Das erzeugt
+    eine Benachrichtigung, die den Spieler direkt in DIESEN Thread führt (er findet
+    den richtigen Beitrag sofort) und fügt ihn dem Thread als Teilnehmer hinzu.
+
+    Ist ``user_id`` None (extern manuell eingetragener Spieler ohne Discord-Account),
+    wird nur der Name genannt – ohne (falschen) Ping des Platzhalter-Owners.
     """
     thread_id = group.get("forum_thread_id")
     if not thread_id:
@@ -153,15 +155,16 @@ async def notify_join_in_forum(
 
     name = ingame_name or "Spieler"
     role = f" als {class_emoji or ''} {class_display}".rstrip() if class_display else ""
-    text = (
-        f"👋 <@{user_id}> (**{name}**) ist der Gruppe beigetreten{role}!"
-    )
+    if user_id:
+        who      = f"<@{user_id}> (**{name}**)"
+        mentions = discord.AllowedMentions(users=True)
+    else:
+        who      = f"**{name}**"
+        mentions = discord.AllowedMentions.none()
+    text = f"👋 {who} ist der Gruppe beigetreten{role}!"
 
     try:
-        await thread.send(
-            text,
-            allowed_mentions=discord.AllowedMentions(users=True),
-        )
+        await thread.send(text, allowed_mentions=mentions)
     except Exception:
         pass
 
