@@ -5,7 +5,11 @@ Befehle (alle als Slash + Prefix nutzbar):
 
   Mitglieder (/profil …)
     anzeigen [member]                     – Server-Profil ansehen
+    bearbeiten                            – Wizard (Infos, Geburtstag, Main, Chars …)
     geburtstag <datum>                    – Geburtstag setzen (TT.MM[.JJJJ])
+    rufname / pronomen / bio              – optionale Freitext-Felder setzen
+    verfuegbarkeit / social               – Verfügbarkeit bzw. Links setzen
+    main [charakter]                      – Main-Charakter festlegen (→ Main-Klasse)
     spiele <liste>                        – gespielte Spiele setzen (Komma-getrennt)
     verknüpfen <spiel> <name> <server>    – Charakter suchen & verknüpfen (+ Karte)
     entfernen <spiel> <name>              – Charakterverknüpfung lösen
@@ -21,6 +25,7 @@ Befehle (alle als Slash + Prefix nutzbar):
     spiel <key> <an|aus>                  – Provider aktivieren/deaktivieren
     aktualisieren <spiel> <name> <server> – Snapshot sofort neu ziehen
     debug <spiel> <name> <server>         – Rohdaten anzeigen (Kalibrierung)
+    beitrittsdatum [member] [datum]       – Beitritt nachtragen/überschreiben
     geburtstagskanal [channel]            – Channel für Geburtstags-Posts (leer = aus)
     geburtstagsrolle [rolle]              – optionale Rolle am Geburtstag (leer = keine)
     geburtstagsnachricht hinzufügen <t>   – Vorlage ({mentions}) hinzufügen
@@ -379,14 +384,87 @@ class Herdenprofil(commands.Cog):
     async def profil_anzeigen(self, ctx: commands.Context, member: Optional[discord.Member] = None) -> None:
         """Server-Profil ansehen."""
         member = member or ctx.author
+        # Beitrittsdatum rückwirkend nachtragen (falls noch keins gespeichert).
+        await self.store.ensure_joined_at(member)
         data = await self.store.profile(member)
         refs = await self.store.list_characters(member)
+        mains = await self.store.main_chars(member)   # {provider: char_id}
         entries = []
         for ref in refs:
             snap = await self.store.get_snapshot(ref)
             if snap is not None:
-                entries.append((snap, ref.verified))
+                is_main = mains.get(ref.provider) == ref.char_id
+                entries.append((snap, ref.verified, is_main))
         await ctx.send(embed=E.server_profile(member, data, entries))
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        # Beitrittsdatum direkt beim Join festhalten.
+        if not member.bot:
+            await self.store.ensure_joined_at(member)
+
+    # ── Schnell-Befehle für optionale Profilfelder ────────────────────────────
+    @profil.command(name="rufname")
+    @app_commands.describe(text="Dein Rufname (leer = löschen)")
+    async def profil_rufname(self, ctx: commands.Context, *, text: Optional[str] = None) -> None:
+        """Rufname setzen."""
+        await self.store.set_text_field(ctx.author, "nickname", (text or "").strip()[:32] or None)
+        await ctx.send(embed=E.ok("Rufname gespeichert." if text else "Rufname gelöscht."))
+
+    @profil.command(name="pronomen")
+    @app_commands.describe(text="z. B. sie/ihr, er/ihm, they/them (leer = löschen)")
+    async def profil_pronomen(self, ctx: commands.Context, *, text: Optional[str] = None) -> None:
+        """Pronomen setzen."""
+        await self.store.set_text_field(ctx.author, "pronouns", (text or "").strip()[:32] or None)
+        await ctx.send(embed=E.ok("Pronomen gespeichert." if text else "Pronomen gelöscht."))
+
+    @profil.command(name="bio")
+    @app_commands.describe(text="Kurze Vorstellung (leer = löschen)")
+    async def profil_bio(self, ctx: commands.Context, *, text: Optional[str] = None) -> None:
+        """Kurze Bio setzen."""
+        await self.store.set_text_field(ctx.author, "bio", (text or "").strip()[:400] or None)
+        await ctx.send(embed=E.ok("Bio gespeichert." if text else "Bio gelöscht."))
+
+    @profil.command(name="verfuegbarkeit", aliases=["verfügbarkeit"])
+    @app_commands.describe(text="z. B. 'Abends ab 20 Uhr, Wochenende' (leer = löschen)")
+    async def profil_verfuegbarkeit(self, ctx: commands.Context, *, text: Optional[str] = None) -> None:
+        """Verfügbarkeit / Spielzeiten setzen."""
+        await self.store.set_text_field(ctx.author, "availability", (text or "").strip()[:150] or None)
+        await ctx.send(embed=E.ok("Verfügbarkeit gespeichert." if text else "Verfügbarkeit gelöscht."))
+
+    @profil.command(name="social", aliases=["links"])
+    @app_commands.describe(text="Social-/Streaming-Links (leer = löschen)")
+    async def profil_social(self, ctx: commands.Context, *, text: Optional[str] = None) -> None:
+        """Social-/Streaming-Links setzen."""
+        await self.store.set_text_field(ctx.author, "socials", (text or "").strip()[:200] or None)
+        await ctx.send(embed=E.ok("Links gespeichert." if text else "Links gelöscht."))
+
+    @profil.command(name="main")
+    @app_commands.describe(charakter="Charakter als Main seines Spiels markieren "
+                                     "(nochmal = entfernen; leer = alle entfernen)")
+    @app_commands.autocomplete(charakter=_own_char_autocomplete)
+    async def profil_main(self, ctx: commands.Context, *, charakter: Optional[str] = None) -> None:
+        """Main-Charakter pro Spiel markieren (⭐). Je Spiel genau einer."""
+        if not charakter:
+            await self.store.clear_main_char(ctx.author)
+            await ctx.send(embed=E.ok("Alle Main-Markierungen (⭐) entfernt."))
+            return
+        refs = await self.store.list_characters(ctx.author)
+        ref = await self._match_own_ref(refs, charakter)
+        if ref is None:
+            await ctx.send(embed=E.err("Dieser Charakter ist nicht in deinem Profil verknüpft."))
+            return
+        snap = await self.store.get_snapshot(ref)
+        name = snap.name if snap else ref.char_id[:10]
+        mains = await self.store.main_chars(ctx.author)
+        if mains.get(ref.provider) == ref.char_id:
+            # Bereits Main → Markierung wieder entfernen (Toggle).
+            await self.store.clear_main_char(ctx.author, ref.provider)
+            await ctx.send(embed=E.ok(f"⭐ Main-Markierung von **{name}** entfernt."))
+        else:
+            await self.store.set_main_char(ctx.author, ref.provider, ref.char_id)
+            await ctx.send(embed=E.ok(
+                f"⭐ **{name}** ist jetzt dein Main für **{provider_name(ref.provider)}**."))
 
     @profil.command(name="bearbeiten")
     async def profil_bearbeiten(self, ctx: commands.Context) -> None:
@@ -1033,6 +1111,42 @@ class Herdenprofil(commands.Cog):
         now = self._now_birthday_tz()
         await self._run_birthday_for_guild(ctx.guild, _birthday_targets(now))
         await ctx.send(embed=E.ok("Geburtstags-Durchlauf für heute ausgeführt."))
+
+    @admin.command(name="beitrittsdatum")
+    @app_commands.describe(member="Mitglied (leer = alle fehlenden nachtragen)",
+                           datum="TT.MM.JJJJ (leer = aus Discord übernehmen)")
+    async def admin_beitrittsdatum(self, ctx: commands.Context,
+                                   member: Optional[discord.Member] = None,
+                                   datum: Optional[str] = None) -> None:
+        """Beitrittsdatum nachtragen/überschreiben. Ohne Mitglied: alle fehlenden
+        rückwirkend aus Discord befüllen."""
+        if member is None:
+            filled = 0
+            for m in ctx.guild.members:
+                if m.bot:
+                    continue
+                before = await self.store.config.member(m).joined_at()
+                if not before:
+                    if await self.store.ensure_joined_at(m):
+                        filled += 1
+            await ctx.send(embed=E.ok(
+                f"Rückwirkend nachgetragen: {filled} Mitglied(er) ohne Beitrittsdatum."))
+            return
+        if datum:
+            try:
+                dt = datetime.strptime(datum.strip(), "%d.%m.%Y").replace(tzinfo=timezone.utc)
+            except ValueError:
+                await ctx.send(embed=E.err("Bitte Format `TT.MM.JJJJ` verwenden."))
+                return
+            await self.store.set_joined_at(member, dt.isoformat())
+            await ctx.send(embed=E.ok(f"Beitrittsdatum von {member.mention} auf "
+                                      f"{dt.strftime('%d.%m.%Y')} gesetzt."))
+        else:
+            await self.store.set_joined_at(member, None)
+            iso = await self.store.ensure_joined_at(member)
+            when = f"<t:{int(datetime.fromisoformat(iso).timestamp())}:D>" if iso else "—"
+            await ctx.send(embed=E.ok(f"Beitrittsdatum von {member.mention} aus Discord "
+                                      f"übernommen: {when}."))
 
     @admin.command(name="aktualisieren")
     @app_commands.describe(spiel="z. B. aion2", name="Charaktername", server="Servername")

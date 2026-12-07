@@ -79,6 +79,14 @@ class Store:
             birthday=None,
             games=[],
             characters=[],
+            # Freitext-Felder (alle optional)
+            nickname=None,       # Rufname
+            pronouns=None,       # Pronomen
+            bio=None,            # kurze Vorstellung
+            availability=None,   # Verfügbarkeit / Spielzeiten
+            socials=None,        # Social-/Streaming-Links (Freitext)
+            main_chars={},       # {provider: char_id} – je Spiel genau ein Main
+            joined_at=None,      # ISO-Zeit des Gildenbeitritts (auto/rückwirkend)
             created_at=None,
             updated_at=None,
         )
@@ -127,6 +135,54 @@ class Store:
         await self.config.member(member).games.set(games)
         await self._touch(member)
 
+    # ── Freitext-Profilfelder ─────────────────────────────────────────────────
+    async def set_text_field(self, member: discord.Member, field: str,
+                             value: Optional[str]) -> None:
+        """Setzt eins der optionalen Freitext-Felder (nickname/pronouns/bio/
+        availability/socials). Leerer Wert → None (= gelöscht)."""
+        valid = {"nickname", "pronouns", "bio", "availability", "socials"}
+        if field not in valid:
+            raise ValueError(f"Unbekanntes Feld: {field}")
+        await self.config.member(member).set_raw(field, value=(value or None))
+        await self._touch(member)
+
+    async def main_chars(self, member: discord.Member) -> Dict[str, str]:
+        """{provider: char_id} – je Spiel der markierte Main-Charakter."""
+        return await self.config.member(member).main_chars()
+
+    async def set_main_char(self, member: discord.Member, provider: str, char_id: str) -> None:
+        """Markiert einen Charakter als Main seines Spiels (ersetzt den bisherigen)."""
+        async with self.config.member(member).main_chars() as mc:
+            mc[provider] = char_id
+        await self._touch(member)
+
+    async def clear_main_char(self, member: discord.Member,
+                              provider: Optional[str] = None) -> None:
+        """Entfernt die Main-Markierung eines Spiels (provider) oder aller (None)."""
+        async with self.config.member(member).main_chars() as mc:
+            if provider is None:
+                mc.clear()
+            else:
+                mc.pop(provider, None)
+        await self._touch(member)
+
+    async def ensure_joined_at(self, member: discord.Member) -> Optional[str]:
+        """Beitrittsdatum nachtragen (rückwirkend): ist noch keins gespeichert,
+        wird Discords `joined_at` übernommen. Gibt den ISO-Wert zurück."""
+        conf = self.config.member(member)
+        cur = await conf.joined_at()
+        if cur:
+            return cur
+        if member.joined_at is not None:
+            iso = member.joined_at.isoformat()
+            await conf.joined_at.set(iso)
+            return iso
+        return None
+
+    async def set_joined_at(self, member: discord.Member, iso: Optional[str]) -> None:
+        await self.config.member(member).joined_at.set(iso)
+        await self._touch(member)
+
     async def list_characters(self, member: discord.Member) -> List[CharacterRef]:
         raw = await self.config.member(member).characters()
         return [CharacterRef.from_dict(r) for r in raw]
@@ -148,6 +204,10 @@ class Store:
                         if not (r.get("provider") == provider and r.get("char_id") == char_id)]
             removed = len(chars) < before
         if removed:
+            # War das der Main seines Spiels? Dann Markierung lösen.
+            async with self.config.member(member).main_chars() as mc:
+                if mc.get(provider) == char_id:
+                    mc.pop(provider, None)
             await self._touch(member)
         return removed
 

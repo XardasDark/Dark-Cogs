@@ -1,7 +1,8 @@
 """
 views.py – Interaktive Komponenten (Wizard, Modals, Select-Menüs)
 
-  ProfileWizardView   – /profil bearbeiten: Geburtstag, Spiele, Charaktere
+  ProfileWizardView   – /profil bearbeiten: Infos, Geburtstag, Main, Spiele, Chars
+  ProfileInfoModal    – Rufname/Pronomen/Verfügbarkeit/Bio/Links in einem Modal
   BirthdayModal       – Geburtstag eingeben
   AddCharModal        – Charaktername + Server eingeben (Spiel vorab gewählt)
   GamesView/Select    – Mehrfachauswahl der gespielten Spiele (nur freigeschaltete)
@@ -69,6 +70,45 @@ class BirthdayModal(discord.ui.Modal, title="Geburtstag"):
                 embed=E.err("Bitte Format `TT.MM` oder `TT.MM.JJJJ` verwenden."), ephemeral=True)
             return
         await self.wizard.cog.store.set_birthday(self.wizard.member, v)
+        await self.wizard.load()
+        await interaction.response.edit_message(embed=self.wizard.embed(), view=self.wizard)
+
+
+class ProfileInfoModal(discord.ui.Modal, title="Profil-Infos"):
+    """Sammel-Modal für alle optionalen Freitext-Felder (vorausgefüllt)."""
+
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        super().__init__()
+        self.wizard = wizard
+        d = wizard.data
+        self.nickname = discord.ui.TextInput(
+            label="Rufname", required=False, max_length=32,
+            default=d.get("nickname") or "")
+        self.pronouns = discord.ui.TextInput(
+            label="Pronomen", required=False, max_length=32,
+            placeholder="z. B. sie/ihr, er/ihm, they/them",
+            default=d.get("pronouns") or "")
+        self.availability = discord.ui.TextInput(
+            label="Verfügbarkeit", required=False, max_length=150,
+            placeholder="z. B. Abends ab 20 Uhr, Wochenende",
+            default=d.get("availability") or "")
+        self.bio = discord.ui.TextInput(
+            label="Über mich", style=discord.TextStyle.paragraph, required=False,
+            max_length=400, default=d.get("bio") or "")
+        self.socials = discord.ui.TextInput(
+            label="Links (Twitch/YouTube/…)", style=discord.TextStyle.paragraph,
+            required=False, max_length=200, default=d.get("socials") or "")
+        for item in (self.nickname, self.pronouns, self.availability, self.bio, self.socials):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        store = self.wizard.cog.store
+        m = self.wizard.member
+        await store.set_text_field(m, "nickname", str(self.nickname).strip() or None)
+        await store.set_text_field(m, "pronouns", str(self.pronouns).strip() or None)
+        await store.set_text_field(m, "availability", str(self.availability).strip() or None)
+        await store.set_text_field(m, "bio", str(self.bio).strip() or None)
+        await store.set_text_field(m, "socials", str(self.socials).strip() or None)
         await self.wizard.load()
         await interaction.response.edit_message(embed=self.wizard.embed(), view=self.wizard)
 
@@ -174,6 +214,47 @@ class RemoveCharView(discord.ui.View):
         self.add_item(RemoveCharSelect(wizard))
 
 
+class MainCharSelect(discord.ui.Select):
+    """Markiert einen Charakter als Main seines Spiels (⭐). Je Spiel genau einer;
+    aktuelle Mains sind mit ⭐ im Label gekennzeichnet."""
+
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        self.wizard = wizard
+        mains = wizard.data.get("main_chars") or {}
+        options = [discord.SelectOption(label="— alle Markierungen entfernen —",
+                                        value="__none__")]
+        for r, char in wizard.chars[:24]:
+            is_main = mains.get(r.provider) == r.char_id
+            label = ("⭐ " if is_main else "") + _ref_label(r, char)
+            options.append(discord.SelectOption(label=label[:100], value=f"{r.provider}|{r.char_id}"))
+        super().__init__(placeholder="Main-Charakter wählen …",
+                         min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        store = self.wizard.cog.store
+        val = self.values[0]
+        if val == "__none__":
+            await store.clear_main_char(self.wizard.member)
+            msg = "✅ Alle Main-Markierungen entfernt."
+        else:
+            provider, char_id = val.split("|", 1)
+            mains = await store.main_chars(self.wizard.member)
+            if mains.get(provider) == char_id:          # Toggle: war schon Main
+                await store.clear_main_char(self.wizard.member, provider)
+                msg = "✅ Main-Markierung entfernt."
+            else:
+                await store.set_main_char(self.wizard.member, provider, char_id)
+                msg = "✅ Main-Charakter gespeichert."
+        await interaction.response.edit_message(content=msg, view=None)
+        await self.wizard.refresh()
+
+
+class MainCharView(discord.ui.View):
+    def __init__(self, wizard: "ProfileWizardView") -> None:
+        super().__init__(timeout=120)
+        self.add_item(MainCharSelect(wizard))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Wizard
 # ─────────────────────────────────────────────────────────────────────────────
@@ -202,17 +283,29 @@ class ProfileWizardView(discord.ui.View):
         e = discord.Embed(title=f"Profil bearbeiten – {self.member.display_name}",
                           color=C.COLOR_BRAND)
         e.set_thumbnail(url=self.member.display_avatar.url)
+        if self.data.get("nickname"):
+            e.add_field(name="Rufname", value=self.data["nickname"], inline=True)
+        if self.data.get("pronouns"):
+            e.add_field(name="Pronomen", value=self.data["pronouns"], inline=True)
         e.add_field(name="Geburtstag", value=self.data.get("birthday") or "—", inline=True)
         games = self.data.get("games") or []
         e.add_field(name="Spiele", value=", ".join(games) if games else "—", inline=True)
+        if self.data.get("availability"):
+            e.add_field(name="Verfügbarkeit", value=self.data["availability"], inline=True)
+        if self.data.get("bio"):
+            e.add_field(name="Über mich", value=self.data["bio"], inline=False)
+        if self.data.get("socials"):
+            e.add_field(name="Links", value=self.data["socials"], inline=False)
         if self.chars:
+            mains = self.data.get("main_chars") or {}
             lines = []
             for r, char in self.chars:
+                star = "⭐ " if mains.get(r.provider) == r.char_id else ""
                 mark = " ✅" if getattr(r, "verified", False) else ""
                 if char is not None and char.name:
-                    lines.append(f"• **{char.name}** · {char.server or ''} ({r.provider}){mark}")
+                    lines.append(f"• {star}**{char.name}** · {char.server or ''} ({r.provider}){mark}")
                 else:
-                    lines.append(f"• `{r.char_id[:10]}…` ({r.provider}){mark}")
+                    lines.append(f"• {star}`{r.char_id[:10]}…` ({r.provider}){mark}")
             e.add_field(name="Charaktere", value="\n".join(lines), inline=False)
         else:
             e.add_field(name="Charaktere", value="— noch keine verknüpft —", inline=False)
@@ -234,9 +327,22 @@ class ProfileWizardView(discord.ui.View):
         return True
 
     # ── Buttons ───────────────────────────────────────────────────────────────
+    @discord.ui.button(label="Infos", emoji="📝", style=discord.ButtonStyle.secondary)
+    async def btn_info(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(ProfileInfoModal(self))
+
     @discord.ui.button(label="Geburtstag", emoji="🎂", style=discord.ButtonStyle.secondary)
     async def btn_birthday(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(BirthdayModal(self))
+
+    @discord.ui.button(label="Main-Charakter", emoji="⭐", style=discord.ButtonStyle.secondary)
+    async def btn_main(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if not self.chars:
+            await interaction.response.send_message(
+                embed=E.err("Du hast noch keine Charaktere verknüpft."), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            content="Welcher ist dein Main-Charakter?", view=MainCharView(self), ephemeral=True)
 
     @discord.ui.button(label="Spiele", emoji="🎮", style=discord.ButtonStyle.secondary)
     async def btn_games(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

@@ -7,6 +7,7 @@ Charakter-Embed als Fallback, falls die Bildkarte (Pillow) nicht verfügbar ist.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import discord
@@ -49,21 +50,42 @@ def leaderboard(game_name: str, rows, sort_label: str, self_id: int) -> discord.
 # ── Server-Profil ─────────────────────────────────────────────────────────────
 def server_profile(member: discord.Member, data: Dict[str, Any],
                    characters: List) -> discord.Embed:
-    """`characters` = Liste[(GameCharacter, verified: bool)]."""
+    """`characters` = Liste[(GameCharacter, verified: bool, is_main: bool)].
+    Der Main-Charakter eines Spiels wird mit ⭐ markiert."""
+    nickname = data.get("nickname")
+    title_name = f"{nickname} ({member.display_name})" if nickname else member.display_name
     embed = discord.Embed(
-        title=f"Herdenprofil – {member.display_name}",
+        title=f"Herdenprofil – {title_name}",
         color=C.COLOR_BRAND,
     )
     embed.set_thumbnail(url=member.display_avatar.url)
     embed.add_field(name="Discord", value=f"{member.mention}\n`{member.id}`", inline=True)
+    if data.get("pronouns"):
+        embed.add_field(name="Pronomen", value=data["pronouns"], inline=True)
     embed.add_field(name="Geburtstag", value=data.get("birthday") or "—", inline=True)
+
+    joined = data.get("joined_at")
+    if joined:
+        try:
+            dt = datetime.fromisoformat(joined)
+            embed.add_field(name="Mitglied seit", value=f"<t:{int(dt.timestamp())}:D>", inline=True)
+        except ValueError:
+            pass
+    if data.get("availability"):
+        embed.add_field(name="Verfügbarkeit", value=data["availability"], inline=True)
 
     games = data.get("games") or []
     embed.add_field(name="Spiele", value=", ".join(games) if games else "—", inline=False)
 
+    if data.get("bio"):
+        embed.add_field(name="Über mich", value=data["bio"], inline=False)
+    if data.get("socials"):
+        embed.add_field(name="Links", value=data["socials"], inline=False)
+
     if characters:
         lines = []
-        for ch, verified in characters:
+        for ch, verified, is_main in characters:
+            star = "⭐ " if is_main else ""
             bits = [f"**{ch.name or '?'}**"]
             if ch.char_class:
                 bits.append(ch.char_class)
@@ -72,12 +94,12 @@ def server_profile(member: discord.Member, data: Dict[str, Any],
             meta = " · ".join(bits)
             cp = f" · CP {ch.combat_power:,}".replace(",", ".") if ch.combat_power else ""
             mark = " ✅" if verified else ""
-            lines.append(f"• {meta}{cp}{mark}")
+            lines.append(f"• {star}{meta}{cp}{mark}")
         embed.add_field(name="Charaktere", value="\n".join(lines), inline=False)
     else:
         embed.add_field(name="Charaktere", value="— noch keine verknüpft —", inline=False)
 
-    embed.set_footer(text="✅ = Besitz verifiziert")
+    embed.set_footer(text="⭐ = Main (pro Spiel) · ✅ = Besitz verifiziert")
     return embed
 
 
