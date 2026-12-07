@@ -23,7 +23,7 @@ from .data_manager import (
     load_classes, get_open_slots, get_filled_slots,
     is_user_in_group, is_user_in_waitlist,
     format_datetime_display, resolve_goal_name, get_requirement_defs,
-    class_roles,
+    class_roles, get_max_players,
 )
 
 
@@ -408,6 +408,7 @@ def build_manage_view(group: Dict, is_admin: bool = False) -> ui.View:
 
     buttons = [
         ("👥 Mitglieder verwalten", f"manage_members:{msg_id}",  discord.ButtonStyle.primary),
+        ("🗂️ Plätze verwalten",     f"manage_slots:{msg_id}",    discord.ButtonStyle.primary),
         ("✏️ Gruppe bearbeiten",    f"manage_edit:{msg_id}",     discord.ButtonStyle.primary),
     ]
     if not generic:
@@ -502,6 +503,69 @@ def build_manage_members_view(group: Dict) -> ui.View:
         row=4,
     )
     view.add_item(back_btn)
+    return view
+
+
+def build_manage_slots_view(group: Dict) -> ui.View:
+    """
+    Plätze nachträglich hinzufügen oder entfernen – für Gruppenführer/Admins.
+
+    - Hinzufügen: ein neuer (leerer) Rollen- oder Klassen-Slot, bis zur maximalen
+      Spielerzahl des Spiels.
+    - Entfernen: ein beliebiger Slot, AUCH wenn er bereits belegt ist (der Spieler
+      wird dann aus der Gruppe genommen). Der letzte verbleibende Slot kann nicht
+      entfernt werden.
+    """
+    view   = ui.View(timeout=120)
+    msg_id = str(group.get("message_id", ""))
+    slots  = group.get("slots", [])
+    cap    = get_max_players(group.get("guild_id"), group.get("channel_id"))
+    at_cap = len(slots) >= cap
+
+    # ── Row 0: Platz hinzufügen (Rollen + Klassen) ────────────────────────────
+    add_options: List[discord.SelectOption] = []
+    for key, role in ROLE_TYPES.items():
+        add_options.append(discord.SelectOption(
+            label=f"{role['emoji']} {role['name']}",
+            value=f"role:{key}",
+        ))
+    for cls in load_classes(group.get("guild_id"), group.get("channel_id")):
+        add_options.append(discord.SelectOption(
+            label=f"{cls.get('emoji', '⚔️')} {cls['name']}"[:100],
+            value=f"class:{cls['key']}",
+            description=(cls.get("description") or None) and cls["description"][:100],
+        ))
+    view.add_item(ui.Select(
+        placeholder=("🚫 Maximale Spielerzahl erreicht" if at_cap else "➕ Platz hinzufügen…"),
+        options=add_options[:25] or [discord.SelectOption(label="—", value="none")],
+        custom_id=f"manage_slot_add:{msg_id}",
+        row=0,
+        disabled=at_cap,
+    ))
+
+    # ── Row 1: Platz entfernen (letzten Slot nicht entfernbar) ────────────────
+    if len(slots) > 1:
+        rm_options = []
+        for s in slots[:25]:
+            occ = s.get("filled_by_ingame") or s.get("filled_by_name")
+            tag = f" – {occ}" if occ else " – frei"
+            rm_options.append(discord.SelectOption(
+                label=f"Slot {s['slot_index'] + 1}: {s['emoji']} {s['display_name']}{tag}"[:100],
+                value=str(s["slot_index"]),
+            ))
+        view.add_item(ui.Select(
+            placeholder="➖ Platz entfernen…",
+            options=rm_options,
+            custom_id=f"manage_slot_remove:{msg_id}",
+            row=1,
+        ))
+
+    view.add_item(ui.Button(
+        label="← Zurück",
+        style=discord.ButtonStyle.secondary,
+        custom_id=f"manage_back:{msg_id}",
+        row=4,
+    ))
     return view
 
 

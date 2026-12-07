@@ -66,8 +66,11 @@ from .data_manager import (
     delete_group,
     fill_slot,
     clear_slot,
+    add_slot,
+    remove_slot,
     find_user_slot,
     get_open_slots,
+    get_max_players,
     is_user_in_group,
     is_user_in_waitlist,
     add_to_waitlist,
@@ -110,6 +113,7 @@ from .group_embed import (
     build_group_action_view,
     build_manage_view,
     build_manage_members_view,
+    build_manage_slots_view,
     build_edit_view,
     build_join_slot_view,
     build_transfer_view,
@@ -1070,6 +1074,9 @@ class ROGroupFinder(commands.Cog):
             "join_confirm":           self._handle_join_confirm,
             "join_cancel":            self._handle_join_cancel,
             "manage_members":         self._handle_manage_members,
+            "manage_slots":           self._handle_manage_slots,
+            "manage_slot_add":        self._handle_manage_slot_add,
+            "manage_slot_remove":     self._handle_manage_slot_remove,
             "manage_edit":            self._handle_manage_edit,
             "manage_transfer":        self._handle_manage_transfer,
             "manage_transfer_select": self._handle_manage_transfer_select,
@@ -1712,6 +1719,150 @@ class ROGroupFinder(commands.Cog):
             color=COLOR_OPEN,
         )
         await interaction.response.edit_message(embed=embed, view=view)
+
+    # ── Plätze (Slots) hinzufügen / entfernen ─────────────────────────────────
+
+    def _manage_slots_embed(self, group: Dict, note: Optional[str] = None) -> discord.Embed:
+        """Übersichts-Embed für das Platz-Verwaltungsmenü."""
+        cap   = get_max_players(group.get("guild_id"), group.get("channel_id"))
+        count = len(group.get("slots", []))
+        desc  = (
+            f"Aktuell **{count}** Plätze (max. **{cap}**).\n\n"
+            "➕ Neuen Platz (Rolle oder Klasse) hinzufügen – bis zur Maximalgröße.\n"
+            "➖ Platz entfernen – auch belegte; der Spieler wird dann aus der "
+            "Gruppe genommen."
+        )
+        if note:
+            desc = f"{note}\n\n{desc}"
+        return discord.Embed(title="🗂️ Plätze verwalten", description=desc, color=COLOR_OPEN)
+
+    async def _handle_manage_slots(
+        self, interaction: discord.Interaction, msg_id: int, parts: list
+    ) -> None:
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.defer()
+            return
+        if not await self._is_leader_or_admin(interaction, group):
+            await interaction.response.send_message(
+                "❌ Nur der Gruppenführer oder ein Admin kann Plätze verwalten.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.edit_message(
+            embed=self._manage_slots_embed(group),
+            view=build_manage_slots_view(group),
+        )
+
+    async def _handle_manage_slot_add(
+        self, interaction: discord.Interaction, msg_id: int, parts: list
+    ) -> None:
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.defer()
+            return
+        if not await self._is_leader_or_admin(interaction, group):
+            await interaction.response.defer()
+            return
+
+        value = interaction.data["values"][0]
+        if ":" not in value:
+            await interaction.response.defer()
+            return
+        vtype, vkey = value.split(":", 1)
+
+        if vtype == "role":
+            role = ROLE_TYPES.get(vkey)
+            if not role:
+                await interaction.response.defer()
+                return
+            new_slot = add_slot(
+                group, SLOT_TYPE_ROLE,
+                display_name=role["name"], emoji=role["emoji"], role_key=vkey,
+            )
+        else:  # class
+            cls = get_class_by_key(group.get("guild_id"), vkey, group.get("channel_id"))
+            if not cls:
+                await interaction.response.defer()
+                return
+            new_slot = add_slot(
+                group, SLOT_TYPE_CLASS,
+                display_name=cls["name"], emoji=cls.get("emoji", "⚔️"), class_key=vkey,
+            )
+
+        if new_slot is None:
+            await interaction.response.edit_message(
+                embed=self._manage_slots_embed(
+                    group, note="🚫 Maximale Spielerzahl bereits erreicht."
+                ),
+                view=build_manage_slots_view(group),
+            )
+            return
+
+        touch_group_activity(group)
+        save_group(interaction.guild_id, group)
+
+        await self._refresh_group_message(group)
+        await refresh_overview(self.bot, interaction.guild_id, group["channel_id"])
+        await notify_subscribers(self.bot, group)   # neuer offener Slot → Abonnenten
+
+        await interaction.response.edit_message(
+            embed=self._manage_slots_embed(
+                group,
+                note=f"✅ Platz hinzugefügt: {new_slot['emoji']} **{new_slot['display_name']}**.",
+            ),
+            view=build_manage_slots_view(group),
+        )
+
+    async def _handle_manage_slot_remove(
+        self, interaction: discord.Interaction, msg_id: int, parts: list
+    ) -> None:
+        group = get_group_by_message(interaction.guild_id, msg_id)
+        if not group:
+            await interaction.response.defer()
+            return
+        if not await self._is_leader_or_admin(interaction, group):
+            await interaction.response.defer()
+            return
+
+        if len(group.get("slots", [])) <= 1:
+            await interaction.response.edit_message(
+                embed=self._manage_slots_embed(
+                    group, note="⚠️ Der letzte verbleibende Platz kann nicht entfernt werden."
+                ),
+                view=build_manage_slots_view(group),
+            )
+            return
+
+        slot_index  = int(interaction.data["values"][0])
+        removed      = remove_slot(group, slot_index)
+        if removed is None:
+            await interaction.response.defer()
+            return
+
+        player_id   = removed.get("filled_by_id")
+        player_name = removed.get("filled_by_ingame") or removed.get("filled_by_name", "?")
+
+        touch_group_activity(group)
+        save_group(interaction.guild_id, group)
+
+        # War der Platz belegt, wird der Spieler aus der Gruppe genommen → melden.
+        if player_id:
+            await notify_player_removed(self.bot, group, player_id)
+            await notify_leave_in_forum(self.bot, group, player_name, removed=True)
+
+        await self._refresh_group_message(group)
+        await refresh_overview(self.bot, interaction.guild_id, group["channel_id"])
+
+        note = (
+            f"✅ Platz entfernt – **{player_name}** wurde aus der Gruppe genommen."
+            if player_id else
+            f"✅ Platz {slot_index + 1} entfernt."
+        )
+        await interaction.response.edit_message(
+            embed=self._manage_slots_embed(group, note=note),
+            view=build_manage_slots_view(group),
+        )
 
     async def _handle_manage_edit(
         self, interaction: discord.Interaction, msg_id: int, parts: list

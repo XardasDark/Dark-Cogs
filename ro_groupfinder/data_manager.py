@@ -1342,6 +1342,62 @@ def get_filled_slots(group: Dict) -> List[Dict]:
     return [s for s in group["slots"] if s["filled_by_id"] is not None]
 
 
+def _reindex_slots(group: Dict) -> None:
+    """Nummeriert alle Slots lückenlos neu (slot_index == Position in der Liste)."""
+    for pos, slot in enumerate(group["slots"]):
+        slot["slot_index"] = pos
+
+
+def add_slot(
+    group:        Dict,
+    slot_type:    str,
+    display_name: str,
+    emoji:        str,
+    class_key:    Optional[str] = None,
+    role_key:     Optional[str] = None,
+    free_text:    Optional[str] = None,
+) -> Optional[Dict]:
+    """
+    Hängt einen neuen, leeren Slot an eine bestehende Gruppe an.
+
+    Gibt den neuen Slot zurück, oder None, wenn die Gruppe bereits die maximale
+    Spielerzahl des Spiels erreicht hat.
+    """
+    cap = get_max_players(group.get("guild_id"), group.get("channel_id"))
+    if len(group["slots"]) >= cap:
+        return None
+    slot = build_slot(
+        slot_index=len(group["slots"]),
+        slot_type=slot_type,
+        display_name=display_name,
+        emoji=emoji,
+        class_key=class_key,
+        role_key=role_key,
+        free_text=free_text,
+    )
+    group["slots"].append(slot)
+    _update_status(group)
+    return slot
+
+
+def remove_slot(group: Dict, slot_index: int) -> Optional[Dict]:
+    """
+    Entfernt einen Slot – auch wenn er bereits von einem Spieler belegt ist.
+    Die verbleibenden Slots werden anschließend lückenlos neu nummeriert.
+
+    Gibt den entfernten Slot zurück (inkl. evtl. Belegung, damit der Aufrufer den
+    verdrängten Spieler benachrichtigen kann), oder None, wenn kein Slot mit diesem
+    Index existiert.
+    """
+    slot = _get_slot(group, slot_index)
+    if slot is None:
+        return None
+    group["slots"] = [s for s in group["slots"] if s["slot_index"] != slot_index]
+    _reindex_slots(group)
+    _update_status(group)
+    return slot
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # WARTELISTE
 # ─────────────────────────────────────────────────────────────────────────────
