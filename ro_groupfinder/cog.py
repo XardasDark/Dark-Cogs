@@ -89,6 +89,9 @@ from .data_manager import (
     reset_slots,
     get_expired_snapshot,
     delete_expired_snapshot,
+    record_group_history,
+    get_group_history,
+    get_history_entry,
     find_group_by_public_id,
     parse_local_input,
     is_valid_timezone,
@@ -112,6 +115,7 @@ from .group_embed import (
     build_group_embed,
     build_group_action_view,
     build_manage_view,
+    build_history_view,
     build_manage_members_view,
     build_member_add_slot_view,
     build_member_add_class_view,
@@ -386,6 +390,10 @@ class ROGroupFinder(commands.Cog):
         save_group(state.guild_id, group)
         await message.edit(embed=build_group_embed(group))
 
+        # Als wiederverwendbare Vorlage im Verlauf ablegen (ohne Spieler) – damit die
+        # Gruppe später per `/gruppe verlauf` unkompliziert neu erstellt werden kann.
+        record_group_history(group)
+
         # Übersicht offener Gruppen wieder nach unten schieben
         await refresh_overview(self.bot, state.guild_id, state.channel_id, move_to_bottom=True)
 
@@ -560,6 +568,36 @@ class ROGroupFinder(commands.Cog):
         )
         _wizard_sessions[interaction.user.id] = session
         await session.start(interaction)
+
+    @gruppe.command(name="verlauf", description="Früher erstellte Gruppen als Vorlage erneut erstellen")
+    @commands.guild_only()
+    async def gruppe_verlauf(self, ctx: commands.Context) -> None:
+        if not ctx.interaction:
+            await ctx.send("❌ Dieser Befehl funktioniert nur als Slash-Command: `/gruppe verlauf`")
+            return
+
+        interaction = ctx.interaction
+        entries = get_group_history(interaction.guild_id)
+        if not entries:
+            await interaction.response.send_message(
+                "📭 Es gibt noch keinen Verlauf. Sobald du eine Gruppe erstellst, "
+                "wird sie hier als Vorlage gespeichert.",
+                ephemeral=True,
+            )
+            return
+
+        embed = discord.Embed(
+            title="🕘 Gruppen-Verlauf",
+            description=(
+                "Wähle eine früher erstellte Gruppe, um sie als **Vorlage** erneut zu "
+                "erstellen. Alle Einstellungen werden übernommen (ohne Spieler) – du "
+                "bestätigst nur noch in der Vorschau und setzt ggf. einen neuen Termin."
+            ),
+            color=COLOR_OPEN,
+        )
+        await interaction.response.send_message(
+            embed=embed, view=build_history_view(entries), ephemeral=True
+        )
 
     @gruppe.command(name="benachrichtigungen", description="Stelle ein welche Benachrichtigungen du erhalten möchtest")
     @commands.guild_only()
@@ -1071,6 +1109,10 @@ class ROGroupFinder(commands.Cog):
         if action == "overview_create":
             # Button unter der Übersicht → Erstell-Wizard starten.
             await self._begin_create_wizard(interaction)
+            return
+        if action == "history_copy":
+            # Verlaufs-Auswahl → Gruppe aus Vorlage (ohne Spieler) neu erstellen.
+            await self._handle_history_copy(interaction)
             return
 
         msg_id  = int(parts[1]) if parts[1].isdigit() else None
@@ -2698,6 +2740,9 @@ class ROGroupFinder(commands.Cog):
         # Snapshot verbrauchen
         delete_expired_snapshot(group_id)
 
+        # Auch im Verlauf als Vorlage auffrischen.
+        record_group_history(new_group)
+
         msg_url = f"https://discord.com/channels/{guild_id}/{channel_id}/{message.id}"
         await interaction.response.edit_message(
             content=(
@@ -2706,6 +2751,52 @@ class ROGroupFinder(commands.Cog):
             ),
             embed=None, view=None,
         )
+
+    async def _handle_history_copy(self, interaction: discord.Interaction) -> None:
+        """
+        Startet aus einer Verlaufs-Vorlage den Erstell-Wizard (vorbefüllt, ohne
+        Spieler, ohne Termin). Gepostet wird in den Ursprungs-Channel der Vorlage,
+        damit das richtige Spiel-Profil (Klassen/Ziele) gilt.
+        """
+        values = interaction.data.get("values") or []
+        if not values:
+            await interaction.response.defer()
+            return
+
+        entry = get_history_entry(interaction.guild_id, values[0])
+        if not entry:
+            await interaction.response.send_message(
+                "❌ Diese Vorlage ist nicht mehr verfügbar.", ephemeral=True
+            )
+            return
+
+        channel_id = entry.get("channel_id") or get_group_channel(interaction.guild_id)
+        if not channel_id or not interaction.guild.get_channel(channel_id):
+            await interaction.response.send_message(
+                "❌ Der ursprüngliche Gruppen-Channel existiert nicht mehr. "
+                "Bitte erstelle die Gruppe über `/gruppe erstellen`.",
+                ephemeral=True,
+            )
+            return
+
+        if interaction.user.id in _wizard_sessions:
+            del _wizard_sessions[interaction.user.id]
+
+        state = build_state_from_group(
+            entry,
+            guild_id       = interaction.guild_id,
+            channel_id     = channel_id,
+            creator_id     = interaction.user.id,
+            creator_name   = interaction.user.display_name,
+            reset_datetime = True,
+        )
+        session = WizardSession(
+            state       = state,
+            on_complete = self._wizard_complete,
+            on_cancel   = self._wizard_cancel,
+        )
+        _wizard_sessions[interaction.user.id] = session
+        await session.start(interaction)
 
     # ─────────────────────────────────────────────────────────────────────────
     # READ-ONLY-ENFORCEMENT

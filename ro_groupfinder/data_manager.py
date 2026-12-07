@@ -47,6 +47,7 @@ from .constants import (
     MAX_PLAYERS_HARD_CAP,
     MIN_PLAYERS,
     EXPIRED_SNAPSHOT_RETENTION_DAYS,
+    GROUP_HISTORY_MAX,
     GROUP_STATUS,
     DEFAULT_NOTIFICATION_PREFS,
 )
@@ -85,6 +86,7 @@ _SETTINGS_FILE = os.path.join(_DATA_DIR, "settings.json")
 _USER_PREFS_FILE = os.path.join(_DATA_DIR, "user_prefs.json")
 _SUBSCRIPTIONS_FILE = os.path.join(_DATA_DIR, "subscriptions.json")
 _EXPIRED_FILE  = os.path.join(_DATA_DIR, "expired_snapshots.json")
+_HISTORY_FILE  = os.path.join(_DATA_DIR, "group_history.json")   # Vorlagen bereits erstellter Gruppen (pro Guild)
 _GOALS_FILE    = os.path.join(_BUNDLED_DIR, "goals.json")      # gebündelt (read-only, Alt-Fallback)
 _CLASSES_FILE  = os.path.join(_BUNDLED_DIR, "classes.json")    # gebündelt (read-only, Alt-Fallback)
 _PRESETS_DIR   = os.path.join(_BUNDLED_DIR, "presets")         # gebündelte Spiel-Presets (read-only)
@@ -1615,6 +1617,109 @@ def delete_expired_snapshot(group_id: str) -> bool:
     if str(group_id) in snapshots:
         del snapshots[str(group_id)]
         _save_expired_snapshots(snapshots)
+        return True
+    return False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# GRUPPEN-VERLAUF (Vorlagen bereits erstellter Gruppen, pro Guild)
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# Anders als die expired_snapshots (kurzlebig, 1:1 an eine abgelaufene Gruppe
+# gebunden, werden nach dem Wiederherstellen gelöscht) ist der Verlauf ein
+# dauerhafter Vorlagen-Speicher: Jede vom Nutzer erstellte Gruppe wird – ohne
+# Spieler – als wiederverwendbare Vorlage abgelegt und bleibt erhalten, auch wenn
+# die Gruppe später beendet und gelöscht wird.
+
+def _load_history() -> Dict:
+    """Lädt den Gruppen-Verlauf: { guild_id(str): [entry, ...] } (neueste zuerst)."""
+    return _load_json(_HISTORY_FILE, {})
+
+
+def _save_history(data: Dict) -> None:
+    _save_json(_HISTORY_FILE, data)
+
+
+def _history_signature(entry: Dict) -> tuple:
+    """
+    Struktur-Signatur einer Vorlage für die Entdoppelung: gleiches Ziel + gleiche
+    Plätze + gleiche Spielerzahl im selben Channel gelten als dieselbe Vorlage
+    (Termin/Kommentar dürfen abweichen).
+    """
+    slot_sig = tuple(
+        (s.get("slot_type"), s.get("class_key"), s.get("role_key"), s.get("free_text"))
+        for s in entry.get("slots", [])
+    )
+    goal = (entry.get("goal_custom") or entry.get("goal") or "").strip().lower()
+    return (entry.get("channel_id"), goal, entry.get("player_count"), slot_sig)
+
+
+def record_group_history(group: Dict) -> None:
+    """
+    Legt eine vom Nutzer erstellte Gruppe als wiederverwendbare Vorlage im Verlauf
+    ab (ohne Spieler). Strukturgleiche Vorlagen werden zusammengeführt (die neueste
+    rückt nach vorn), der Verlauf ist pro Guild auf ``GROUP_HISTORY_MAX`` begrenzt.
+    """
+    guild_id = group.get("guild_id")
+    if guild_id is None:
+        return
+
+    now = datetime.now(timezone.utc)
+    entry = {
+        "template_id":  str(uuid.uuid4()),
+        "recorded_at":  now.isoformat(),
+        "guild_id":     guild_id,
+        "channel_id":   group.get("channel_id"),
+        "game_key":     group.get("game_key"),
+        "goal":         group.get("goal"),
+        "goal_custom":  group.get("goal_custom"),
+        "player_count": group.get("player_count"),
+        "slots":        reset_slots(group.get("slots", [])),   # Vorlage: keine Spieler
+        "datetime":     group.get("datetime"),
+        "recurrence":   group.get("recurrence", "none"),
+        "comment":      group.get("comment"),
+        "level_min":    group.get("level_min"),
+        "level_max":    group.get("level_max"),
+        "level_mode":   group.get("level_mode", "none"),
+        "requirements": dict(group.get("requirements") or {}),
+        "label":        resolve_goal_name(group),
+    }
+
+    data = _load_history()
+    gkey = str(guild_id)
+    entries = [
+        e for e in data.get(gkey, [])
+        if _history_signature(e) != _history_signature(entry)
+    ]
+    entries.insert(0, entry)
+    data[gkey] = entries[:GROUP_HISTORY_MAX]
+    _save_history(data)
+
+
+def get_group_history(guild_id: Optional[int]) -> List[Dict]:
+    """Gibt die Vorlagen einer Guild zurück (neueste zuerst), oder []."""
+    if guild_id is None:
+        return []
+    return list(_load_history().get(str(guild_id), []))
+
+
+def get_history_entry(guild_id: Optional[int], template_id: str) -> Optional[Dict]:
+    """Findet eine Verlaufs-Vorlage anhand ihrer template_id, oder None."""
+    for e in get_group_history(guild_id):
+        if e.get("template_id") == template_id:
+            return e
+    return None
+
+
+def delete_history_entry(guild_id: int, template_id: str) -> bool:
+    """Entfernt eine Vorlage aus dem Verlauf. Gibt True zurück wenn gefunden."""
+    data = _load_history()
+    gkey = str(guild_id)
+    before = data.get(gkey, [])
+    after = [e for e in before if e.get("template_id") != template_id]
+    if len(after) != len(before):
+        data[gkey] = after
+        _save_history(data)
         return True
     return False
 

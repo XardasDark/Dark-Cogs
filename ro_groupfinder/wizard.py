@@ -285,11 +285,12 @@ class WizardState:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_state_from_group(
-    group:        Dict,
-    guild_id:     int,
-    channel_id:   int,
-    creator_id:   int,
-    creator_name: str,
+    group:          Dict,
+    guild_id:       int,
+    channel_id:     int,
+    creator_id:     int,
+    creator_name:   str,
+    reset_datetime: bool = False,
 ) -> WizardState:
     """
     Baut aus einer bestehenden (oder abgelaufenen) Gruppe einen vorbefüllten
@@ -299,6 +300,11 @@ def build_state_from_group(
     Der Wizard startet direkt in der Vorschau; über "← Zurück" kann jeder
     Schritt angepasst werden. `creator_id` / `creator_name` beziehen sich auf
     den Nutzer, der die Kopie erstellt (= neuer Ersteller).
+
+    ``reset_datetime=True`` lässt den Termin leer (für Verlaufs-Vorlagen, deren
+    ursprünglicher Termin längst vergangen sein kann) – der Nutzer setzt dann vor
+    dem Posten eine neue Uhrzeit. Standardmäßig wird – wie beim Kopieren einer
+    aktuellen Gruppe – der Termin um einen Tag nach hinten übernommen.
     """
     state = WizardState(
         guild_id     = guild_id,
@@ -361,7 +367,8 @@ def build_state_from_group(
     # ── Datum & Zeit (gespeichertes UTC → lokale Guild-Zeit) ──────────────────
     # Kopie: Termin um einen Tag nach hinten, gleiche Uhrzeit – meist will man
     # dieselbe Gruppe einen Tag später erneut erstellen. (Zeitlos bleibt zeitlos.)
-    local_str = stored_datetime_to_local_str(group.get("datetime"), guild_id)
+    # Verlaufs-Vorlage: Termin bewusst leer lassen (reset_datetime).
+    local_str = None if reset_datetime else stored_datetime_to_local_str(group.get("datetime"), guild_id)
     if local_str:
         try:
             dt = datetime.strptime(local_str, "%d.%m.%Y %H:%M") + timedelta(days=1)

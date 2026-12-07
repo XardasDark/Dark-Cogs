@@ -604,6 +604,44 @@ def build_member_add_target_view(group: Dict) -> ui.View:
     return view
 
 
+def build_history_view(entries: List[Dict]) -> ui.View:
+    """
+    Auswahlmenü des Gruppen-Verlaufs: jede früher erstellte Gruppe als Vorlage.
+    Der ausgewählte ``template_id`` wird als Select-Value übergeben.
+    """
+    from datetime import datetime  # lokal: nur hier benötigt
+
+    view = ui.View(timeout=180)
+    options: List[discord.SelectOption] = []
+    for e in entries[:25]:
+        label = (e.get("label") or e.get("goal") or "Gruppe")[:100]
+        count = e.get("player_count") or len(e.get("slots", []))
+        rec   = RECURRENCE_OPTIONS.get(e.get("recurrence", "none"), "")
+        when  = ""
+        try:
+            when = datetime.fromisoformat(e["recorded_at"]).strftime("%d.%m.%Y")
+        except (KeyError, ValueError, TypeError):
+            pass
+        desc_parts = [f"{count} Plätze"]
+        if rec and e.get("recurrence") != "none":
+            desc_parts.append(rec)
+        if when:
+            desc_parts.append(f"zuletzt {when}")
+        options.append(discord.SelectOption(
+            label=label,
+            value=e.get("template_id", ""),
+            description=" · ".join(desc_parts)[:100],
+        ))
+
+    view.add_item(ui.Select(
+        placeholder="Vorlage zum erneut Erstellen wählen…",
+        options=options or [discord.SelectOption(label="—", value="none")],
+        custom_id="history_copy:select",
+        row=0,
+    ))
+    return view
+
+
 def build_manage_slots_view(group: Dict) -> ui.View:
     """
     Plätze nachträglich hinzufügen oder entfernen – für Gruppenführer/Admins.

@@ -146,6 +146,10 @@ MIN_PLAYERS                      = 2
 # Wie lange ein Snapshot einer abgelaufenen Gruppe für "Erneut suchen" aufbewahrt wird.
 EXPIRED_SNAPSHOT_RETENTION_DAYS  = 30
 
+# Wie viele Gruppen-Vorlagen der Verlauf pro Guild behält (= Obergrenze eines
+# Discord-Auswahlmenüs). Ältere Einträge fallen heraus.
+GROUP_HISTORY_MAX                = 25
+
 # ─────────────────────────────────────────────────────────────────────────────
 # BENACHRICHTIGUNGS-KATEGORIEN
 # Jeder Spieler kann pro Kategorie einstellen ob er die zugehörigen DM-
